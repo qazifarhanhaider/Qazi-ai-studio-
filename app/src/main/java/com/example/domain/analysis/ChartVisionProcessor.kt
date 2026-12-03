@@ -494,14 +494,22 @@ object ChartVisionProcessor {
             initialSegments.add(RawSegment(segStartIdx, lastActiveIdx, segPol))
         }
 
-        // Step C: Reject huge uniform UI button blobs (e.g. BUY/SELL button inside bottom margin)
+        // Step C: Reject huge uniform UI button blobs & estimate median true-body width (ignoring 1-2px wick slivers)
         val plotWidth = (right - left).coerceAtLeast(1)
-        val compactWidths = initialSegments
+        val bodyRepresentativeWidths = initialSegments
+            .filter { seg ->
+                val maxBodyInSeg = (seg.startX..seg.endX).maxOfOrNull { colList[it].activeBodySpan } ?: 0
+                seg.width in 3..42 && maxBodyInSeg >= 3
+            }
             .map { it.width }
-            .filter { it in 2..42 }
             .sorted()
+        val compactWidths = if (bodyRepresentativeWidths.isNotEmpty()) {
+            bodyRepresentativeWidths
+        } else {
+            initialSegments.map { it.width }.filter { it in 2..42 }.sorted()
+        }
         val medianCandleWidth = if (compactWidths.isNotEmpty()) {
-            compactWidths[compactWidths.size / 2]
+            compactWidths[compactWidths.size / 2].coerceAtLeast(4)
         } else {
             8
         }
@@ -509,6 +517,11 @@ object ChartVisionProcessor {
         val maxSingleBlobWidth = max(48, (plotWidth * 0.11f).toInt())
         val filteredSegments = initialSegments.filter { seg ->
             if (seg.width < 2) return@filter false
+            // Exclude thin 1-2px horizontal/noise specks that have neither real height nor width
+            val maxBody = (seg.startX..seg.endX).maxOfOrNull { colList[it].activeBodySpan } ?: 0
+            val totalHits = (seg.startX..seg.endX).sumOf { colList[it].bullTotalHits + colList[it].bearTotalHits }
+            if (maxBody < 2 && totalHits < 6) return@filter false
+
             if (seg.width > maxSingleBlobWidth) {
                 // Check if this wide blob has flat top/bottom edges (UI banner/button) vs multi-candle band
                 val tops = (seg.startX..seg.endX).map { idx ->
@@ -528,18 +541,18 @@ object ChartVisionProcessor {
             true
         }
 
-        // Step D: Estimate inter-candle pitch from isolated single candles, then split any merged same-color clusters
+        // Step D: Estimate inter-candle pitch from isolated single candles, then split only true merged multi-candle clusters
         val isolatedCenters = filteredSegments
-            .filter { it.width <= (medianCandleWidth * 1.6f).roundToInt().coerceAtLeast(6) }
+            .filter { it.width <= (medianCandleWidth * 1.55f).roundToInt().coerceAtLeast(6) }
             .map { it.centerX }
-        val diffs = isolatedCenters.zipWithNext().map { it.second - it.first }.filter { it in 4..80 }.sorted()
+        val diffs = isolatedCenters.zipWithNext().map { it.second - it.first }.filter { it in (medianCandleWidth + 1)..90 }.sorted()
         val estimatedPitch = if (diffs.isNotEmpty()) {
             diffs[diffs.size / 2]
         } else {
-            (medianCandleWidth + max(2, medianCandleWidth / 3)).coerceAtLeast(5)
+            (medianCandleWidth + max(2, medianCandleWidth / 3)).coerceAtLeast(6)
         }
 
-        val splitThreshold = max(12, (medianCandleWidth * 1.75f).roundToInt())
+        val splitThreshold = max(max(14, (medianCandleWidth * 1.85f).roundToInt()), (estimatedPitch * 1.35f).roundToInt())
         val splitSegments = mutableListOf<RawSegment>()
         for (seg in filteredSegments) {
             if (seg.width <= splitThreshold) {
@@ -549,16 +562,17 @@ object ChartVisionProcessor {
             }
         }
 
-        // Step E: Deduplicate fragmented slivers belonging to the same candle
-        val minCenterSpacing = max(3, (estimatedPitch * 0.45f).roundToInt())
+        // Step E: Sort strictly left-to-right and deduplicate fragmented slivers belonging to the same candle
+        val sortedSegments = splitSegments.sortedBy { it.centerX }
+        val minCenterSpacing = max(3, min((estimatedPitch * 0.55f).roundToInt(), (medianCandleWidth * 0.85f).roundToInt()))
         val dedupedSegments = mutableListOf<RawSegment>()
-        for (seg in splitSegments) {
+        for (seg in sortedSegments) {
             val prev = dedupedSegments.lastOrNull()
             if (prev != null && prev.polarity == seg.polarity && (seg.centerX - prev.centerX) < minCenterSpacing) {
-                // Keep merged bounding segment rather than double-counting one hollow/noisy candle
+                // Merge fragments that lie within a single candle width rather than double counting
                 dedupedSegments[dedupedSegments.lastIndex] = RawSegment(
-                    startX = prev.startX,
-                    endX = seg.endX,
+                    startX = min(prev.startX, seg.startX),
+                    endX = max(prev.endX, seg.endX),
                     polarity = prev.polarity
                 )
             } else {
@@ -566,7 +580,7 @@ object ChartVisionProcessor {
             }
         }
 
-        // Step F: Reconstruct OHLC, body, and upper/lower wicks for every recognized candle
+        // Step F: Reconstruct OHLC, body, and upper/lower wicks for every unique recognized candle
         val minPrice = priceMinHint ?: 100.0
         val maxPrice = if (priceMaxHint != null && priceMaxHint > minPrice) priceMaxHint else (minPrice + 10.0)
         val spanY = (safeBottom - safeTop).toDouble().coerceAtLeast(1.0)
@@ -676,7 +690,8 @@ object ChartVisionProcessor {
 
         return SegmentationResult(
             candles = recognized,
-            rawDetectedCount = initialSegments.size,
+            // Always report post-deduplication unique candle candidates so detectedCount is consistent and >= recognizedCount
+            rawDetectedCount = dedupedSegments.size,
             avgWidthPx = avgW,
             avgSpacingPx = avgS
         )
@@ -689,37 +704,38 @@ object ChartVisionProcessor {
         medianWidth: Int
     ): List<RawSegment> {
         val result = mutableListOf<RawSegment>()
-        val stepHint = estimatedPitch.coerceAtLeast(max(4, medianWidth))
+        val stepHint = estimatedPitch.coerceAtLeast(max(5, medianWidth + 2))
         val spans = (seg.startX..seg.endX).map { colList[it].activeBodySpan }
         val maxSpan = spans.maxOrNull() ?: 1
 
         var curStart = seg.startX
-        var x = seg.startX + max(3, medianWidth / 2)
+        var x = seg.startX + max(3, (medianWidth * 0.7f).roundToInt())
         while (x <= seg.endX - 2) {
             val curSpan = colList[x].activeBodySpan
             val prevSpan = colList[x - 1].activeBodySpan
             val nextSpan = colList[x + 1].activeBodySpan
-            val isLocalValley = curSpan <= prevSpan && curSpan <= nextSpan && curSpan <= (maxSpan * 0.45f)
-            val reachedMaxWidth = (x - curStart + 1) >= (stepHint + max(2, medianWidth / 2))
+            val isTrueNeck = curSpan <= prevSpan && curSpan <= nextSpan && curSpan <= max(2, (maxSpan * 0.35f).roundToInt())
+            val reachedMultiPitch = (x - curStart + 1) >= (stepHint + max(3, medianWidth / 2))
 
-            if (isLocalValley || reachedMaxWidth) {
-                // Find the lowest span in small window around x to avoid splitting mid-body
-                val searchL = max(curStart + 2, x - 2)
+            if (isTrueNeck || reachedMultiPitch) {
+                val searchL = max(curStart + max(2, medianWidth / 2), x - 2)
                 val searchR = min(seg.endX - 2, x + 2)
-                var bestSplit = x
-                var minS = Int.MAX_VALUE
-                for (sx in searchL..searchR) {
-                    val s = colList[sx].activeBodySpan
-                    if (s < minS) {
-                        minS = s
-                        bestSplit = sx
+                if (searchL <= searchR) {
+                    var bestSplit = x
+                    var minS = Int.MAX_VALUE
+                    for (sx in searchL..searchR) {
+                        val s = colList[sx].activeBodySpan
+                        if (s < minS) {
+                            minS = s
+                            bestSplit = sx
+                        }
                     }
-                }
-                if (bestSplit - curStart >= 2) {
-                    result.add(RawSegment(curStart, bestSplit - 1, seg.polarity))
-                    curStart = bestSplit + 1
-                    x = curStart + max(3, medianWidth / 2)
-                    continue
+                    if (bestSplit - curStart >= max(2, medianWidth / 2)) {
+                        result.add(RawSegment(curStart, bestSplit - 1, seg.polarity))
+                        curStart = bestSplit + 1
+                        x = curStart + max(3, (medianWidth * 0.7f).roundToInt())
+                        continue
+                    }
                 }
             }
             x++

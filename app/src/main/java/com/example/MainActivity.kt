@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
                         HistoryScreen(
                             signals = history,
                             onMarkOutcome = { id, outcome -> viewModel.markBacktestOutcome(id, outcome) },
+                            onEvaluatePrice = { id, exitPrice -> viewModel.evaluateSignalPrice(id, exitPrice) },
                             onOpenDetail = { id -> navController.navigate(SignalDetailRoute(id)) },
                             onClearAll = { viewModel.clearAllHistory() },
                             onBack = { navController.popBackStack() }
@@ -144,6 +145,7 @@ class MainActivity : ComponentActivity() {
                             onToggleAutoFinalVerify = { viewModel.setAutoFinalVerify(it) },
                             onToggleDemoMode = { viewModel.setDemoMode(it) },
                             onToggleSignalNotifications = { viewModel.setSignalNotifications(it) },
+                            onToggleSignalSound = { viewModel.setSignalSoundEnabled(it) },
                             onToggleScanningAnimation = { viewModel.setScanningAnimationEnabled(it) },
                             onSelectLaserIntensity = { viewModel.setLaserIntensity(it) },
                             onToggleLaserParticles = { viewModel.setLaserParticles(it) },

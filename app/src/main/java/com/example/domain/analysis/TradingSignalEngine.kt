@@ -118,6 +118,22 @@ class TradingSignalEngine(
 
         val frameAgeMillis = System.currentTimeMillis() - frameCapturedAtMillis
         val isDataStale = frameAgeMillis > 35_000L
+        val preliminaryAssetFound = !(ocr.headerAssetCandidate ?: ocr.detectedAsset).isNullOrBlank()
+        val preliminaryTfFound = ocr.detectedTimeframe != null
+
+        val localSynthesis = withContext(Dispatchers.Default) {
+            TechnicalAnalysisEngine.synthesizeLocalSignal(
+                candles = calibratedVision.candles,
+                technical = technicalSnapshot,
+                priceAction = priceActionSnapshot,
+                detectedPattern = detectedPattern,
+                multiTimeframes = preliminaryMultiTf,
+                countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow,
+                assetVerified = preliminaryAssetFound,
+                timeframeVerified = preliminaryTfFound,
+                isDataStale = isDataStale
+            )
+        }
 
         var aiConnected = false
         val aiOutput: AiVisionAnalysisOutput = try {
@@ -151,36 +167,19 @@ class TradingSignalEngine(
                 )
             )
 
-            val ocrAssetFound = !(ocr.headerAssetCandidate ?: ocr.detectedAsset).isNullOrBlank()
-            val ocrTfFound = ocr.detectedTimeframe != null
-
-            val local = withContext(Dispatchers.Default) {
-                TechnicalAnalysisEngine.synthesizeLocalSignal(
-                    candles = calibratedVision.candles,
-                    technical = technicalSnapshot,
-                    priceAction = priceActionSnapshot,
-                    detectedPattern = detectedPattern,
-                    multiTimeframes = preliminaryMultiTf,
-                    countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow,
-                    assetVerified = ocrAssetFound,
-                    timeframeVerified = ocrTfFound,
-                    isDataStale = isDataStale
-                )
-            }
-
             AiVisionAnalysisOutput(
                 detectedAsset = ocr.headerAssetCandidate ?: ocr.detectedAsset ?: "UNKNOWN ASSET",
                 detectedChartTimeframe = ocr.detectedTimeframeLabel ?: "UNKNOWN TIMEFRAME",
                 detectedTradeExpiry = ocr.detectedExpiryLabel ?: "UNKNOWN EXPIRY",
-                direction = local.direction,
-                marketTrend = local.marketDirection,
-                marketCondition = local.marketCondition,
-                candlestickPattern = local.candlestickPattern,
+                direction = localSynthesis.direction,
+                marketTrend = localSynthesis.marketDirection,
+                marketCondition = localSynthesis.marketCondition,
+                candlestickPattern = localSynthesis.candlestickPattern,
                 momentumSummary = technicalSnapshot.momentumSummary,
                 volatilitySummary = technicalSnapshot.volatilitySummary,
-                priceActionNote = local.priceActionNote,
-                higherTimeframeConfirmation = local.higherTimeframeConfirmation,
-                explanation = "${local.rationale} [Local Analysis Mode: $aiError]",
+                priceActionNote = localSynthesis.priceActionNote,
+                higherTimeframeConfirmation = localSynthesis.higherTimeframeConfirmation,
+                explanation = "${localSynthesis.rationale} [Local Analysis Mode: $aiError]",
                 modelUsed = "Local CV + OCR + Technical Engine",
                 secondaryVerificationStatus = aiError
             )
@@ -232,18 +231,57 @@ class TradingSignalEngine(
             )
         }
 
-        // Final evidence gate across CV + OCR + AI + Freshness
+        // Re-evaluate final weighted synthesis with fused OCR+AI asset/timeframe verification flags
         val recognizedCount = calibratedVision.recognizedCandlesCount
-        val detectedCount = calibratedVision.detectedCandlesCount
+        val detectedCount = calibratedVision.detectedCandlesCount.coerceAtLeast(recognizedCount)
         val timeframeFound = resolvedTimeframe != null || !resolvedTimeframeLabel.contains("UNKNOWN", ignoreCase = true)
+        val finalWeightedSynthesis = withContext(Dispatchers.Default) {
+            TechnicalAnalysisEngine.synthesizeLocalSignal(
+                candles = calibratedVision.candles,
+                technical = technicalSnapshot,
+                priceAction = priceActionSnapshot,
+                detectedPattern = detectedPattern,
+                multiTimeframes = multiTimeframes,
+                countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow,
+                assetVerified = !needsAssetVerify,
+                timeframeVerified = timeframeFound,
+                isDataStale = isDataStale
+            )
+        }
+
+        // Fused signal gate: combine weighted OHLC engine with AI Vision without unnecessary WAIT downgrades
         val safeDirection = when {
             recognizedCount < 6 -> SignalDirection.NO_TRADE
             needsAssetVerify && !timeframeFound -> SignalDirection.NO_TRADE
+            aiConnected && aiOutput.direction == SignalDirection.NO_TRADE -> SignalDirection.NO_TRADE
             isDataStale -> SignalDirection.WAIT
-            recognizedCount < 15 && aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> SignalDirection.WAIT
-            (needsAssetVerify || !timeframeFound) && aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> SignalDirection.WAIT
-            ocr.countdown.isFinalTwoSecondsWindow && (needsAssetVerify || recognizedCount < 15) -> SignalDirection.WAIT
-            else -> aiOutput.direction
+            recognizedCount < 15 -> SignalDirection.WAIT
+            needsAssetVerify || !timeframeFound -> SignalDirection.WAIT
+            // If AI & Weighted Engine point in directly opposite directional ways, hold WAIT for safety
+            aiConnected &&
+                aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
+                finalWeightedSynthesis.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
+                aiOutput.direction != finalWeightedSynthesis.direction -> SignalDirection.WAIT
+            // If weighted engine hit decisive directional score >= 65 with confirmation, honor it even if AI stayed cautious
+            finalWeightedSynthesis.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) ->
+                finalWeightedSynthesis.direction
+            // Otherwise honor AI directional bias only if weighted engine has >= 18pt directional edge (>= 55 score)
+            aiConnected && aiOutput.direction == SignalDirection.BUY_UP &&
+                finalWeightedSynthesis.bullishScore >= 55 &&
+                finalWeightedSynthesis.bullishScore > finalWeightedSynthesis.bearishScore + 12 -> SignalDirection.BUY_UP
+            aiConnected && aiOutput.direction == SignalDirection.SELL_DOWN &&
+                finalWeightedSynthesis.bearishScore >= 55 &&
+                finalWeightedSynthesis.bearishScore > finalWeightedSynthesis.bullishScore + 12 -> SignalDirection.SELL_DOWN
+            else -> SignalDirection.WAIT
+        }
+
+        val finalStrengthLabel = when (safeDirection) {
+            SignalDirection.BUY_UP ->
+                if (finalWeightedSynthesis.signalStrengthLabel == "Strong UP") "Strong UP" else "UP"
+            SignalDirection.SELL_DOWN ->
+                if (finalWeightedSynthesis.signalStrengthLabel == "Strong DOWN") "Strong DOWN" else "DOWN"
+            SignalDirection.WAIT -> "WAIT"
+            SignalDirection.NO_TRADE -> "NO TRADE"
         }
 
         val srSummary = buildString {
@@ -320,6 +358,8 @@ class TradingSignalEngine(
             ""
         }
 
+        val entryPriceNumeric = ocr.visiblePrices.lastOrNull() ?: calibratedVision.candles.lastOrNull()?.close
+
         val result = TradingSignalResult(
             assetName = resolvedAsset,
             assetNeedsVerification = needsAssetVerify,
@@ -328,9 +368,16 @@ class TradingSignalEngine(
             timeframe = resolvedTimeframe,
             detectedExpiryLabel = resolvedExpiryLabel,
             direction = safeDirection,
+            signalStrengthLabel = finalStrengthLabel,
+            signalScore = finalWeightedSynthesis.signalScore,
+            bullishScore = finalWeightedSynthesis.bullishScore,
+            bearishScore = finalWeightedSynthesis.bearishScore,
+            scoreBreakdown = finalWeightedSynthesis.scoreBreakdown,
+            mainReasons = finalWeightedSynthesis.mainReasons,
+            indicatorAgreementSummary = finalWeightedSynthesis.indicatorAgreementSummary,
             timestampMillis = System.currentTimeMillis(),
-            marketTrend = aiOutput.marketTrend,
-            marketCondition = aiOutput.marketCondition,
+            marketTrend = finalWeightedSynthesis.marketDirection,
+            marketCondition = finalWeightedSynthesis.marketCondition,
             emaSummary = technicalSnapshot.emaStatus,
             rsiSummary = technicalSnapshot.rsiStatus,
             macdSummary = technicalSnapshot.macdStatus,
@@ -345,7 +392,10 @@ class TradingSignalEngine(
             technicalSnapshot = technicalSnapshot,
             priceAction = priceActionSnapshot,
             explanation = buildString {
-                append(aiOutput.explanation)
+                append(finalWeightedSynthesis.rationale)
+                if (aiConnected && aiOutput.explanation.isNotBlank()) {
+                    append(" Vision AI: ${aiOutput.explanation}")
+                }
                 if (needsAssetVerify) {
                     append(" Asset pair could not be confirmed from screen—please verify chart header.")
                 }
@@ -368,6 +418,7 @@ class TradingSignalEngine(
             modelUsed = aiOutput.modelUsed,
             secondaryVerificationStatus = aiOutput.secondaryVerificationStatus,
             ocrDetectedPrice = ocr.latestPriceLabel,
+            entryPrice = entryPriceNumeric,
             countdownAtScan = ocr.countdown.rawLabel,
             isDemoMode = isDemoMode,
             backtestOutcome = "PENDING"
@@ -379,7 +430,7 @@ class TradingSignalEngine(
         onProgress(
             AnalysisProgress(
                 stage = ScanStage.COMPLETE,
-                detail = "Analysis complete (${persistedResult.direction.actionTitle})",
+                detail = "Analysis complete (${persistedResult.signalStrengthLabel})",
                 countdown = ocr.countdown
             )
         )

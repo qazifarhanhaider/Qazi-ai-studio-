@@ -70,6 +70,16 @@ open class ChartOcrAnalyzer {
             upscaleAndContrast = true
         ) { err -> if (capturedError == null) capturedError = err }
 
+        // Region 2b: Focused bottom-left corner chip strip (e.g. "M1", "1m", "5m" selector icons on mobile charts)
+        val bottomLeftLines = runOcrOnCrop(
+            source = bitmap,
+            left = 0,
+            top = (h * 0.62f).toInt().coerceIn(0, h - 1),
+            cropW = (w * 0.45f).toInt().coerceIn(16, w),
+            cropH = (h * 0.34f).toInt().coerceIn(16, h),
+            upscaleAndContrast = true
+        ) { err -> if (capturedError == null) capturedError = err }
+
         // Region 3: Right price-axis & order panel strip (Price scale ticks, current price, landscape expiry)
         val rightLeft = (w * 0.72f).toInt().coerceIn(0, w - 1)
         val rightTop = (h * 0.10f).toInt().coerceIn(0, h - 1)
@@ -96,7 +106,7 @@ open class ChartOcrAnalyzer {
         }
 
         val fullLines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val allLines = (headerLines + bottomLines + rightLines + fullLines).distinct()
+        val allLines = (headerLines + bottomLeftLines + bottomLines + rightLines + fullLines).distinct()
 
         if (allLines.isEmpty()) {
             return OcrChartExtraction(ocrError = capturedError)
@@ -109,7 +119,7 @@ open class ChartOcrAnalyzer {
         // 2. Separate Chart Timeframe vs Trade Expiry cleanly
         val (detectedTimeframe, detectedTimeframeLabel) = extractTimeframeFromLines(
             headerLines = headerLines,
-            bottomLines = bottomLines,
+            bottomLines = bottomLeftLines + bottomLines,
             otherLines = fullLines + rightLines
         )
 
@@ -348,21 +358,22 @@ open class ChartOcrAnalyzer {
             .replace("▾", "")
             .replace("▼", "")
             .replace("•", " ")
+            .replace("|", " ")
             .trim()
 
-        // Match exact UI timeframe tokens (including dropdown suffixes like "1mv" or "m1>" in compact chip labels)
+        // Match exact UI timeframe tokens (including dropdown suffixes like "1mv" or "m1>" or spaced "1 m")
         return when {
-            Regex("""(?:^|[\s:/\[|(])(15s|s15|15\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(15\s*s|s\s*15|15\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.S15 to "15s"
-            Regex("""(?:^|[\s:/\[|(])(30s|s30|30\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(30\s*s|s\s*30|30\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.S30 to "30s"
-            Regex("""(?:^|[\s:/\[|(])(1m|m1|1\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(1\s*m|m\s*1|1\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.M1 to "1m"
-            Regex("""(?:^|[\s:/\[|(])(5m|m5|5\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(5\s*m|m\s*5|5\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.M5 to "5m"
-            Regex("""(?:^|[\s:/\[|(])(15m|m15|15\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(15\s*m|m\s*15|15\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.M15 to "15m"
-            Regex("""(?:^|[\s:/\[|(])(1h|h1|1\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(1\s*h|h\s*1|1\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.H1 to "1h"
             else -> null
         }
@@ -370,7 +381,7 @@ open class ChartOcrAnalyzer {
 
     internal fun parseExpiryFromLine(line: String): String? {
         val tokenRegex = Regex(
-            """(\d{1,2}:\d{2}:\d{2}|\d{1,2}:\d{2}|\d{1,3}\s*(?:s|sec|secs|m|min|mins|h|hr))""",
+            """(\d{1,2}:\d{2}:\d{2}|\d{1,2}:\d{2}|\d{1,3}\s*(?:s|sec|secs|m|min|mins|h|hr))\b""",
             RegexOption.IGNORE_CASE
         )
         return tokenRegex.find(line)?.value?.trim()

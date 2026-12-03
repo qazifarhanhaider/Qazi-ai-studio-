@@ -100,7 +100,40 @@ class SignalRepository(
         signalDao.updateBacktestOutcome(id, outcome)
     }
 
+    suspend fun evaluateAgainstMarketPrice(id: Long, subsequentMarketPrice: Double): String? {
+        val current = signalDao.getSignalById(id)?.toDomain() ?: return null
+        val entry = current.entryPrice ?: current.ocrDetectedPrice?.toDoubleOrNull() ?: return null
+        val outcome = evaluateOutcome(current.direction, entry, subsequentMarketPrice)
+        val updated = current.copy(
+            evaluatedExitPrice = subsequentMarketPrice,
+            backtestOutcome = outcome
+        )
+        signalDao.updateOutcomeAndPayload(
+            id = id,
+            outcome = outcome,
+            payloadJson = json.encodeToString(updated)
+        )
+        return outcome
+    }
+
     suspend fun getById(id: Long): TradingSignalResult? = signalDao.getSignalById(id)?.toDomain()
+
+    companion object {
+        fun evaluateOutcome(direction: SignalDirection, entryPrice: Double, exitPrice: Double): String =
+            when (direction) {
+                SignalDirection.BUY_UP -> when {
+                    exitPrice > entryPrice -> "WIN"
+                    exitPrice < entryPrice -> "LOSS"
+                    else -> "DRAW"
+                }
+                SignalDirection.SELL_DOWN -> when {
+                    exitPrice < entryPrice -> "WIN"
+                    exitPrice > entryPrice -> "LOSS"
+                    else -> "DRAW"
+                }
+                SignalDirection.WAIT, SignalDirection.NO_TRADE -> "PENDING"
+            }
+    }
 
     suspend fun deleteById(id: Long) = signalDao.deleteSignalById(id)
 

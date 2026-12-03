@@ -28,7 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -90,6 +95,9 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TradingVisionTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -658,26 +666,41 @@ fun FloatingSignalResultCard(
         SignalDirection.WAIT -> SignalWaitAmber
         SignalDirection.NO_TRADE -> SignalNeutralGray
     }
+    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val recCount = if (result.recognizedCandleCount > 0) result.recognizedCandleCount else result.technicalSnapshot.candleCount
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = GlassSurface.copy(alpha = 0.95f),
-        border = BorderStroke(1.2.dp, signalColor.copy(alpha = 0.7f))
+        shape = RoundedCornerShape(20.dp),
+        color = GlassSurface.copy(alpha = 0.96f),
+        border = BorderStroke(1.5.dp, signalColor.copy(alpha = 0.80f))
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "AI ANALYSIS COMPLETE",
-                style = MaterialTheme.typography.labelSmall,
-                color = NeonCyan,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "AI SIGNAL GENERATED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = timeFormatter.format(Date(result.timestampMillis)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp
+                )
+            }
 
             // Read-only automatically detected chart identity
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = GlassSurfaceElevated,
                 border = BorderStroke(1.dp, GlassBorder)
             ) {
@@ -705,20 +728,53 @@ fun FloatingSignalResultCard(
                 }
             }
 
-            SignalMetricRow("Market Direction", result.marketTrend)
+            // PREMIUM LARGE ANIMATED HERO SIGNAL DISPLAY (Immediately visible without VIEW ANALYSIS)
+            HeroSignalDisplayBanner(
+                direction = result.direction,
+                strengthLabel = result.signalStrengthLabel,
+                signalScore = result.signalScore,
+                signalColor = signalColor
+            )
+
+            // Key Summary Metrics & Reasons
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = GlassSurfaceElevated.copy(alpha = 0.78f),
+                border = BorderStroke(1.dp, GlassBorder)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SignalMetricRow(
+                        "Signal Score",
+                        "${result.signalScore}/100 (Heuristic Confluence)"
+                    )
+                    SignalMetricRow(
+                        "Data Quality",
+                        "${result.candleQualityTier.label} ($recCount unique candles)"
+                    )
+                    SignalMetricRow(
+                        "Indicator Agreement",
+                        result.indicatorAgreementSummary.ifBlank { "${result.marketTrend} • ${result.emaSummary}" }
+                    )
+                    if (result.mainReasons.isNotEmpty()) {
+                        SignalMetricRow(
+                            "Main Reasons",
+                            result.mainReasons.joinToString(" • ")
+                        )
+                    }
+                }
+            }
 
             HorizontalDivider(color = GlassBorder)
-            Text("Indicator Confirmation:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-            val detCount = if (result.detectedCandleCount > 0) result.detectedCandleCount else result.technicalSnapshot.candleCount
-            val recCount = if (result.recognizedCandleCount > 0) result.recognizedCandleCount else result.technicalSnapshot.candleCount
-            SignalMetricRow("Detected Candles", "$detCount")
-            SignalMetricRow("Recognized Candles", "$recCount")
-            SignalMetricRow("Data Quality", result.candleQualityTier.label)
+            Text("Technical Telemetry:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+            SignalMetricRow("Market Direction", result.marketTrend)
             SignalMetricRow("EMA", result.emaSummary)
             SignalMetricRow("RSI", result.rsiSummary)
             SignalMetricRow("MACD", result.macdSummary)
             SignalMetricRow("Support & Res", result.supportResistanceSummary)
-            SignalMetricRow("Candlestick Pattern", result.candlestickPattern)
+            SignalMetricRow("Pattern", result.candlestickPattern)
             SignalMetricRow("Volatility", result.volatilitySummary)
 
             if (result.modelUsed.startsWith("Local")) {
@@ -728,38 +784,11 @@ fun FloatingSignalResultCard(
                     border = BorderStroke(1.dp, SignalWaitAmber.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "Local OHLC Fallback • ${result.secondaryVerificationStatus}",
+                        text = "Local OHLC Mode • ${result.secondaryVerificationStatus}",
                         style = MaterialTheme.typography.labelSmall,
                         color = SignalWaitAmber,
                         fontSize = 10.sp,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            // Final Result Banner
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = signalColor.copy(alpha = 0.16f),
-                border = BorderStroke(1.2.dp, signalColor.copy(alpha = 0.75f))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "FINAL RESULT:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = signalColor
-                    )
-                    Text(
-                        text = result.direction.actionTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = signalColor
                     )
                 }
             }
@@ -770,40 +799,201 @@ fun FloatingSignalResultCard(
             ) {
                 Button(
                     onClick = onOk,
-                    modifier = Modifier.weight(1f).height(44.dp).testTag("result_ok_button"),
+                    modifier = Modifier.weight(1f).height(46.dp).testTag("result_ok_button"),
                     colors = ButtonDefaults.buttonColors(containerColor = signalColor, contentColor = PureBlack),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("OK", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("OK", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
                 OutlinedButton(
                     onClick = onViewDetails,
-                    modifier = Modifier.weight(1.35f).height(44.dp).testTag("result_view_details_button"),
-                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                    modifier = Modifier.weight(1.4f).height(46.dp).testTag("result_view_details_button"),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("VIEW ANALYSIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             OutlinedButton(
                 onClick = onScanAgain,
-                modifier = Modifier.fillMaxWidth().height(42.dp).testTag("result_scan_again_button"),
+                modifier = Modifier.fillMaxWidth().height(44.dp).testTag("result_scan_again_button"),
                 border = BorderStroke(1.dp, CyberViolet.copy(alpha = 0.65f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("SCAN AGAIN", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
 
             Text(
-                text = "Analysis only • Auto Trade safety enforced • Verify manually.",
+                text = "Analysis score measures indicator alignment only — not a guaranteed winning probability.",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
                 fontSize = 9.sp
             )
+        }
+    }
+}
+
+@Composable
+private fun HeroSignalDisplayBanner(
+    direction: SignalDirection,
+    strengthLabel: String,
+    signalScore: Int,
+    signalColor: Color
+) {
+    val infinite = rememberInfiniteTransition(label = "hero_signal_anim")
+    val pulseScale by infinite.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hero_pulse_scale"
+    )
+    val glowAlpha by infinite.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hero_glow_alpha"
+    )
+    val particlePhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "hero_particle_phase"
+    )
+    val particleSeeds = remember {
+        listOf(0.08f, 0.18f, 0.29f, 0.42f, 0.56f, 0.69f, 0.81f, 0.92f)
+    }
+
+    val heroIcon = when (direction) {
+        SignalDirection.BUY_UP -> Icons.Default.ArrowUpward
+        SignalDirection.SELL_DOWN -> Icons.Default.ArrowDownward
+        SignalDirection.WAIT -> Icons.Default.HourglassTop
+        SignalDirection.NO_TRADE -> Icons.Default.Block
+    }
+
+    val heroSubLabel = when (direction) {
+        SignalDirection.BUY_UP -> "BULLISH DIRECTIONAL CONFLUENCE • $signalScore/100"
+        SignalDirection.SELL_DOWN -> "BEARISH DIRECTIONAL CONFLUENCE • $signalScore/100"
+        SignalDirection.WAIT -> "CONFLICTING OR LOW EVIDENCE • HOLD"
+        SignalDirection.NO_TRADE -> "UNSAFE OR INSUFFICIENT CHART DATA"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = PureBlack.copy(alpha = 0.94f),
+        border = BorderStroke(1.8.dp, signalColor.copy(alpha = glowAlpha)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hero_signal_banner")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            // Neon radial aura + directional light particles
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            signalColor.copy(alpha = 0.28f * glowAlpha),
+                            signalColor.copy(alpha = 0.08f * glowAlpha),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.5f, h * 0.5f),
+                        radius = w * 0.62f
+                    )
+                )
+
+                if (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN) {
+                    val isUp = direction == SignalDirection.BUY_UP
+                    particleSeeds.forEachIndexed { idx, xRatio ->
+                        val localPhase = (particlePhase + idx * 0.13f) % 1f
+                        val py = if (isUp) h * (1f - localPhase) else h * localPhase
+                        val px = w * xRatio + sin(localPhase * 6.28f + idx) * 8.dp.toPx()
+                        val alpha = (1f - kotlin.math.abs(localPhase - 0.5f) * 2f).coerceIn(0.15f, 0.95f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(signalColor.copy(alpha = alpha * 0.85f), Color.Transparent),
+                                center = Offset(px, py),
+                                radius = 9.dp.toPx()
+                            ),
+                            radius = 9.dp.toPx(),
+                            center = Offset(px, py)
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = alpha),
+                            radius = 1.8.dp.toPx(),
+                            center = Offset(px, py)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = signalColor.copy(alpha = 0.22f),
+                    border = BorderStroke(1.5.dp, signalColor.copy(alpha = glowAlpha)),
+                    modifier = Modifier
+                        .size(64.dp)
+                        .graphicsLayer {
+                            scaleX = pulseScale
+                            scaleY = pulseScale
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = heroIcon,
+                            contentDescription = strengthLabel,
+                            tint = signalColor,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(14.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = strengthLabel.uppercase(),
+                        color = signalColor,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.2.sp
+                    )
+                    Text(
+                        text = heroSubLabel,
+                        color = TextPrimary.copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

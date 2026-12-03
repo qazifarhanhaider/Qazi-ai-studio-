@@ -189,6 +189,15 @@ data class AnalysisProgress(
 )
 
 @Serializable
+data class ScoreComponent(
+    val category: String,
+    val maxPoints: Int,
+    val bullishPoints: Int,
+    val bearishPoints: Int,
+    val detail: String
+)
+
+@Serializable
 data class TradingSignalResult(
     val id: Long = 0L,
     val assetName: String,
@@ -198,6 +207,13 @@ data class TradingSignalResult(
     val timeframe: ChartTimeframe? = null,
     val detectedExpiryLabel: String = "UNKNOWN EXPIRY",
     val direction: SignalDirection,
+    val signalStrengthLabel: String = direction.actionTitle,
+    val signalScore: Int = 0,
+    val bullishScore: Int = 0,
+    val bearishScore: Int = 0,
+    val scoreBreakdown: List<ScoreComponent> = emptyList(),
+    val mainReasons: List<String> = emptyList(),
+    val indicatorAgreementSummary: String = "Unavailable",
     val timestampMillis: Long,
     val marketTrend: String,
     val marketCondition: String,
@@ -226,6 +242,8 @@ data class TradingSignalResult(
     val modelUsed: String,
     val secondaryVerificationStatus: String,
     val ocrDetectedPrice: String? = null,
+    val entryPrice: Double? = null,
+    val evaluatedExitPrice: Double? = null,
     val countdownAtScan: String? = null,
     val isDemoMode: Boolean = true,
     val backtestOutcome: String = "PENDING"
@@ -243,6 +261,7 @@ data class UserSettings(
     val isDemoMode: Boolean = true,
     val autoFinalVerifyAtTwoSeconds: Boolean = true,
     val signalNotificationsEnabled: Boolean = true,
+    val signalSoundEnabled: Boolean = true,
     val scanningAnimationEnabled: Boolean = true,
     val laserBeamIntensity: LaserBeamIntensity = LaserBeamIntensity.HIGH,
     val laserParticlesEnabled: Boolean = true,

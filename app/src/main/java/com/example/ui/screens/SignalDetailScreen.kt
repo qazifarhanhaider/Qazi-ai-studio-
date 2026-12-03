@@ -126,7 +126,7 @@ fun SignalDetailScreen(
                             color = if (signal.assetNeedsVerification) SignalWaitAmber else NeonCyan
                         )
                         Text(
-                            text = "FINAL RESULT: ${signal.direction.label}",
+                            text = "SIGNAL: ${signal.signalStrengthLabel.uppercase()} (${signal.signalScore}/100)",
                             style = MaterialTheme.typography.headlineMedium,
                             color = sigColor,
                             fontWeight = FontWeight.Bold
@@ -144,6 +144,18 @@ fun SignalDetailScreen(
                     }
                 }
 
+                if (signal.scoreBreakdown.isNotEmpty()) {
+                    DetailSectionCard("Weighted Signal Score (${signal.signalScore}/100 • Heuristic)") {
+                        DetailLine("Bullish / Bearish Score", "Bull ${signal.bullishScore} vs Bear ${signal.bearishScore}")
+                        signal.scoreBreakdown.forEach { comp ->
+                            DetailLine(
+                                "${comp.category} (${comp.maxPoints}pt)",
+                                "Bull +${comp.bullishPoints} / Bear +${comp.bearishPoints} (${comp.detail})"
+                            )
+                        }
+                    }
+                }
+
                 DetailSectionCard("Pipeline Diagnostics") {
                     val diag = signal.diagnosticStatus
                     val recCount = if (diag.recognizedCandlesCount > 0) diag.recognizedCandlesCount else signal.technicalSnapshot.candleCount
@@ -153,7 +165,7 @@ fun SignalDetailScreen(
                     DiagnosticStatusRow("ASSET DETECTION", diag.assetDetectionStatus)
                     DiagnosticStatusRow("TIMEFRAME DETECTION", diag.timeframeDetectionStatus)
                     DiagnosticStatusRow("EXPIRY DETECTION", diag.expiryDetectionStatus)
-                    DiagnosticStatusRow("CANDLE DETECTION", "$recCount recognized ($detCount detected)")
+                    DiagnosticStatusRow("CANDLE DETECTION", "$recCount unique ($detCount segmented)")
                     DiagnosticStatusRow("DATA QUALITY", signal.candleQualityTier.label)
                     DiagnosticStatusRow("OHLC DATA", diag.ohlcDataStatus)
                     DiagnosticStatusRow("FIREBASE", diag.firebaseStatus)

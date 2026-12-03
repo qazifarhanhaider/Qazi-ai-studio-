@@ -503,6 +503,13 @@ object TechnicalAnalysisEngine {
 
     data class LocalSignalSynthesis(
         val direction: SignalDirection,
+        val signalStrengthLabel: String,
+        val signalScore: Int,
+        val bullishScore: Int,
+        val bearishScore: Int,
+        val scoreBreakdown: List<com.example.domain.model.ScoreComponent>,
+        val mainReasons: List<String>,
+        val indicatorAgreementSummary: String,
         val marketDirection: String,
         val marketCondition: String,
         val candlestickPattern: String,
@@ -510,6 +517,26 @@ object TechnicalAnalysisEngine {
         val higherTimeframeConfirmation: String,
         val rationale: String
     )
+
+    private fun computeRecentMacdHistogramSlope(closes: List<Double>): Double? {
+        if (closes.size < 36) return null
+        val ema12 = computeEmaSeries(closes, 12)
+        val ema26 = computeEmaSeries(closes, 26)
+        val macdLineSeries = mutableListOf<Double>()
+        for (i in closes.indices) {
+            val f = ema12[i]
+            val s = ema26[i]
+            if (!f.isNaN() && !s.isNaN()) macdLineSeries.add(f - s)
+        }
+        if (macdLineSeries.size < 10) return null
+        val sig = computeEmaSeries(macdLineSeries, 9)
+        val lastIdx = macdLineSeries.lastIndex
+        val prevIdx = lastIdx - 1
+        if (sig[lastIdx].isNaN() || sig[prevIdx].isNaN()) return null
+        val curHist = macdLineSeries[lastIdx] - sig[lastIdx]
+        val prevHist = macdLineSeries[prevIdx] - sig[prevIdx]
+        return curHist - prevHist
+    }
 
     fun synthesizeLocalSignal(
         candles: List<DetectedCandle>,
@@ -525,6 +552,13 @@ object TechnicalAnalysisEngine {
         if (candles.size < 6) {
             return LocalSignalSynthesis(
                 direction = SignalDirection.NO_TRADE,
+                signalStrengthLabel = "NO TRADE",
+                signalScore = 0,
+                bullishScore = 0,
+                bearishScore = 0,
+                scoreBreakdown = emptyList(),
+                mainReasons = listOf("Insufficient recognized candles (${candles.size}/6 minimum)"),
+                indicatorAgreementSummary = "Insufficient Data (${candles.size} candles)",
                 marketDirection = "Unavailable",
                 marketCondition = "Insufficient Data (${candles.size}/6 minimum candles)",
                 candlestickPattern = detectedPattern.displayName,
@@ -534,169 +568,588 @@ object TechnicalAnalysisEngine {
             )
         }
 
-        var bullScore = 0
-        var bearScore = 0
-        val reasons = mutableListOf<String>()
+        val latest = candles.last()
+        val prev = candles[candles.lastIndex - 1]
+        val closes = candles.map { it.close }
+        val avgRange = candles.takeLast(min(14, candles.size)).map { it.high - it.low }.average().coerceAtLeast(1e-6)
+        val breakdown = mutableListOf<com.example.domain.model.ScoreComponent>()
+        val bullReasons = mutableListOf<String>()
+        val bearReasons = mutableListOf<String>()
+        val cautionReasons = mutableListOf<String>()
+        var activeMaxWeight = 0
 
-        // 1. EMA alignment (9/20/50/200 only when computed from real candles)
+        // 1. EMA Trend (20 points max) — strictly EMA stack & price position (MACD scored separately)
+        var emaBull = 0
+        var emaBear = 0
+        var emaDetail = "Unavailable"
         val e9 = technical.ema9
         val e20 = technical.ema20
         val e50 = technical.ema50
         val e200 = technical.ema200
         if (e9 != null && e20 != null) {
-            if (e9 > e20) {
-                bullScore += 2
-                reasons.add("EMA 9 > EMA 20")
-            } else if (e9 < e20) {
-                bearScore += 2
-                reasons.add("EMA 9 < EMA 20")
-            }
-        }
-        if (e20 != null && e50 != null) {
-            if (e20 > e50) bullScore += 1 else if (e20 < e50) bearScore += 1
-        }
-        if (e50 != null && e200 != null) {
-            if (e50 > e200) bullScore += 1 else if (e50 < e200) bearScore += 1
-        }
-
-        // 2. RSI 14 filter
-        technical.rsi14?.let { rsi ->
+            activeMaxWeight += 20
+            val emaGap = abs(e9 - e20)
+            val isFlatEma = emaGap < avgRange * 0.14 && abs(latest.close - e20) < avgRange * 0.55
             when {
-                rsi in 52.0..69.0 -> {
-                    bullScore += 1
-                    reasons.add("RSI ${String.format("%.1f", rsi)} bullish")
+                isFlatEma -> {
+                    emaBull += 5
+                    emaBear += 5
+                    emaDetail = "Flat / Tangled EMAs"
+                    cautionReasons.add("Flat tangled EMAs (sideways range)")
                 }
-                rsi in 31.0..48.0 -> {
-                    bearScore += 1
-                    reasons.add("RSI ${String.format("%.1f", rsi)} bearish")
+                e9 > e20 -> {
+                    emaBull += 11
+                    if (latest.close >= e9) emaBull += 4 else if (latest.close >= e20) emaBull += 2
+                    if (e50 != null && e20 > e50) emaBull += 3 else if (e50 == null && latest.close > e20) emaBull += 3
+                    if (e50 != null && e200 != null && e50 > e200) emaBull += 2 else if (e200 == null && e9 > e20) emaBull += 2
+                    emaDetail = "Bullish EMA stack"
+                    bullReasons.add("EMA trend bullish")
                 }
-                rsi >= 75.0 -> {
-                    bullScore -= 1
-                    reasons.add("RSI ${String.format("%.1f", rsi)} overbought")
+                e9 < e20 -> {
+                    emaBear += 11
+                    if (latest.close <= e9) emaBear += 4 else if (latest.close <= e20) emaBear += 2
+                    if (e50 != null && e20 < e50) emaBear += 3 else if (e50 == null && latest.close < e20) emaBear += 3
+                    if (e50 != null && e200 != null && e50 < e200) emaBear += 2 else if (e200 == null && e9 < e20) emaBear += 2
+                    emaDetail = "Bearish EMA stack"
+                    bearReasons.add("EMA trend bearish")
                 }
-                rsi <= 25.0 -> {
-                    bearScore -= 1
-                    reasons.add("RSI ${String.format("%.1f", rsi)} oversold")
+                else -> {
+                    emaBull += 5
+                    emaBear += 5
+                    emaDetail = "Flat EMAs"
                 }
             }
+        } else if (e9 != null) {
+            activeMaxWeight += 12
+            if (latest.close > e9) {
+                emaBull += 9
+                emaDetail = "Price above EMA 9"
+                bullReasons.add("Above EMA 9")
+            } else {
+                emaBear += 9
+                emaDetail = "Price below EMA 9"
+                bearReasons.add("Below EMA 9")
+            }
         }
+        emaBull = emaBull.coerceIn(0, 20)
+        emaBear = emaBear.coerceIn(0, 20)
+        breakdown.add(com.example.domain.model.ScoreComponent("EMA Trend", 20, emaBull, emaBear, emaDetail))
 
-        // 3. MACD histogram
-        technical.macdHistogram?.let { hist ->
-            if (hist > 0) {
-                bullScore += 1
-                reasons.add("MACD bullish")
+        // 2. MACD Momentum (20 points max — strictly only when >= 35 candles provide verified MACD)
+        var macdBull = 0
+        var macdBear = 0
+        var macdDetail = "Unavailable (<35c)"
+        val hist = technical.macdHistogram
+        val macdLine = technical.macdLine
+        val macdSig = technical.macdSignal
+        if (hist != null && macdLine != null && macdSig != null) {
+            activeMaxWeight += 20
+            val slope = computeRecentMacdHistogramSlope(closes) ?: 0.0
+            val isFlatMacd = abs(hist) < avgRange * 0.025 && abs(macdLine) < avgRange * 0.05
+            if (isFlatMacd) {
+                macdBull = 6
+                macdBear = 6
+                macdDetail = "Flat zero-line chop"
+            } else if (hist > 0) {
+                when {
+                    slope >= 0 -> {
+                        macdBull = 20
+                        macdDetail = "Bullish expanding"
+                    }
+                    macdLine < 0 -> {
+                        macdBull = 9
+                        macdBear = 6
+                        macdDetail = "Counter-trend bounce below zero"
+                    }
+                    else -> {
+                        macdBull = 14
+                        macdDetail = "Bullish easing"
+                    }
+                }
+                bullReasons.add("MACD bullish")
             } else if (hist < 0) {
-                bearScore += 1
-                reasons.add("MACD bearish")
+                when {
+                    slope <= 0 -> {
+                        macdBear = 20
+                        macdDetail = "Bearish expanding"
+                    }
+                    macdLine > 0 -> {
+                        macdBear = 8
+                        macdBull = 6
+                        macdDetail = "Shallow pullback above zero"
+                    }
+                    else -> {
+                        macdBear = 13
+                        macdDetail = "Bearish recovering"
+                    }
+                }
+                bearReasons.add("MACD bearish histogram")
+            } else {
+                macdBull = 6
+                macdBear = 6
+                macdDetail = "Flat zero-line"
             }
         }
+        breakdown.add(com.example.domain.model.ScoreComponent("MACD Momentum", 20, macdBull, macdBear, macdDetail))
 
-        // 4. Candlestick pattern
+        // 3. RSI Momentum (10 points max — strictly only when >= 15 candles)
+        var rsiBull = 0
+        var rsiBear = 0
+        var rsiDetail = "Unavailable (<15c)"
+        technical.rsi14?.let { rsi ->
+            activeMaxWeight += 10
+            when {
+                rsi in 56.0..69.0 -> {
+                    rsiBull = 9
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} bullish"
+                    bullReasons.add(rsiDetail)
+                }
+                rsi in 52.0..55.9 -> {
+                    rsiBull = 6
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} mild bull"
+                    bullReasons.add(rsiDetail)
+                }
+                rsi in 48.1..51.9 -> {
+                    rsiBull = 3
+                    rsiBear = 3
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} neutral"
+                }
+                rsi in 44.0..48.0 -> {
+                    rsiBear = 6
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} mild bear"
+                    bearReasons.add(rsiDetail)
+                }
+                rsi in 31.0..43.9 -> {
+                    rsiBear = 9
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} bearish"
+                    bearReasons.add(rsiDetail)
+                }
+                rsi in 69.1..82.0 -> {
+                    rsiBull = 7
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} strong/high"
+                    bullReasons.add("RSI strong (${String.format("%.1f", rsi)})")
+                }
+                rsi > 82.0 -> {
+                    rsiBull = 4
+                    rsiBear = 3
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} overbought"
+                    cautionReasons.add("RSI overbought (${String.format("%.1f", rsi)})")
+                }
+                rsi in 18.0..30.9 -> {
+                    rsiBear = 7
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} strong/low"
+                    bearReasons.add("RSI bearish (${String.format("%.1f", rsi)})")
+                }
+                else -> {
+                    rsiBear = 4
+                    rsiBull = 3
+                    rsiDetail = "RSI ${String.format("%.1f", rsi)} oversold"
+                    cautionReasons.add("RSI oversold (${String.format("%.1f", rsi)})")
+                }
+            }
+        }
+        breakdown.add(com.example.domain.model.ScoreComponent("RSI Momentum", 10, rsiBull, rsiBear, rsiDetail))
+
+        // 4. Price Action (15 points max — breakout, false breakout, rejection, swing structure & closing position)
+        activeMaxWeight += 15
+        var paBull = 0
+        var paBear = 0
+        when (priceAction.event) {
+            "Breakout" -> {
+                if (latest.isBullish) {
+                    paBull += 8
+                    bullReasons.add("Bullish breakout")
+                } else {
+                    paBear += 8
+                    bearReasons.add("Bearish breakdown")
+                }
+            }
+            "False Breakout" -> {
+                if (latest.lowerWickRatio > latest.upperWickRatio) {
+                    paBull += 8
+                    bullReasons.add("Bullish false-breakout reclaim")
+                } else {
+                    paBear += 8
+                    bearReasons.add("Bearish bull-trap rejection")
+                }
+            }
+            "Rejection" -> {
+                if (latest.lowerWickRatio >= latest.upperWickRatio) {
+                    paBull += 7
+                    bullReasons.add("Support wick rejection")
+                } else {
+                    paBear += 7
+                    bearReasons.add("Resistance wick rejection")
+                }
+            }
+            "Momentum" -> {
+                if (latest.isBullish) {
+                    paBull += 7
+                    bullReasons.add("Price action impulse UP")
+                } else {
+                    paBear += 7
+                    bearReasons.add("Price action impulse DOWN")
+                }
+            }
+            else -> {
+                paBull += 2
+                paBear += 2
+            }
+        }
+        when {
+            technical.structureSummary.contains("Bullish") -> {
+                paBull += 4
+                bullReasons.add("HH/HL structure")
+            }
+            technical.structureSummary.contains("Bearish") -> {
+                paBear += 4
+                bearReasons.add("LH/LL structure")
+            }
+        }
+        if (latest.closePositionRatio >= 0.70 && latest.isBullish) {
+            paBull += 3
+        } else if (latest.closePositionRatio <= 0.30 && !latest.isBullish) {
+            paBear += 3
+        }
+        paBull = paBull.coerceIn(0, 15)
+        paBear = paBear.coerceIn(0, 15)
+        breakdown.add(com.example.domain.model.ScoreComponent("Price Action", 15, paBull, paBear, priceAction.status))
+
+        // 5. Candlestick Confirmation (15 points max — patterns & recent candle conviction)
+        activeMaxWeight += 15
+        var candleBull = 0
+        var candleBear = 0
+        val candleDetail: String
         when (detectedPattern) {
-            CandlePattern.BULLISH_ENGULFING, CandlePattern.HAMMER -> {
-                bullScore += 2
-                reasons.add(detectedPattern.displayName)
+            CandlePattern.BULLISH_ENGULFING -> {
+                candleBull = 15
+                candleDetail = "Bullish Engulfing"
+                bullReasons.add("Bullish Engulfing")
             }
-            CandlePattern.BEARISH_ENGULFING, CandlePattern.SHOOTING_STAR -> {
-                bearScore += 2
-                reasons.add(detectedPattern.displayName)
+            CandlePattern.HAMMER -> {
+                candleBull = 13
+                candleDetail = "Hammer reversal"
+                bullReasons.add("Hammer candle")
             }
-            CandlePattern.DOJI -> reasons.add("Doji indecision")
-            else -> Unit
+            CandlePattern.BEARISH_ENGULFING -> {
+                candleBear = 15
+                candleDetail = "Bearish Engulfing"
+                bearReasons.add("Bearish Engulfing")
+            }
+            CandlePattern.SHOOTING_STAR -> {
+                candleBear = 13
+                candleDetail = "Shooting Star rejection"
+                bearReasons.add("Shooting Star")
+            }
+            CandlePattern.PIN_BAR -> {
+                if (latest.lowerWickRatio > latest.upperWickRatio) {
+                    candleBull = 12
+                    candleDetail = "Bullish Pin Bar"
+                    bullReasons.add("Bullish Pin Bar")
+                } else {
+                    candleBear = 12
+                    candleDetail = "Bearish Pin Bar"
+                    bearReasons.add("Bearish Pin Bar")
+                }
+            }
+            CandlePattern.DOJI -> {
+                candleBull = 2
+                candleBear = 2
+                candleDetail = "Doji indecision"
+                cautionReasons.add("Doji indecision candle")
+            }
+            CandlePattern.NONE -> {
+                val twoBull = latest.isBullish && prev.isBullish && latest.bodyRatio >= 0.35
+                val twoBear = !latest.isBullish && !prev.isBullish && latest.bodyRatio >= 0.35
+                when {
+                    twoBull -> {
+                        candleBull = 12
+                        candleDetail = "Consecutive bullish bodies"
+                        bullReasons.add("Bullish candle pressure")
+                    }
+                    twoBear -> {
+                        candleBear = 12
+                        candleDetail = "Consecutive bearish bodies"
+                        bearReasons.add("Bearish candle pressure")
+                    }
+                    latest.isBullish && latest.bodyRatio >= 0.45 -> {
+                        candleBull = 9
+                        candleDetail = "Strong bullish close"
+                    }
+                    !latest.isBullish && latest.bodyRatio >= 0.45 -> {
+                        candleBear = 9
+                        candleDetail = "Strong bearish close"
+                    }
+                    else -> {
+                        candleBull = 4
+                        candleBear = 4
+                        candleDetail = "Mixed recent bodies"
+                    }
+                }
+            }
         }
+        breakdown.add(com.example.domain.model.ScoreComponent("Candlestick", 15, candleBull, candleBear, candleDetail))
 
-        // 5. Momentum, Swing Structure & Support/Resistance proximity
+        // 6. Support & Resistance (10 points max)
+        activeMaxWeight += 10
+        var srBull = 0
+        var srBear = 0
+        val nearestSup = priceAction.supportLevels.minByOrNull { abs(it - latest.close) }
+        val nearestRes = priceAction.resistanceLevels.minByOrNull { abs(it - latest.close) }
+        val nearSup = nearestSup != null && abs(latest.low - nearestSup) <= avgRange * 1.15
+        val nearRes = nearestRes != null && abs(latest.high - nearestRes) <= avgRange * 1.15
+        val srDetail: String
         when {
-            technical.momentumSummary.startsWith("Bullish") -> {
-                bullScore += 1
-                reasons.add("Bullish momentum")
+            nearSup && latest.isBullish -> {
+                srBull = 9
+                srDetail = "Holding above support"
+                bullReasons.add("Bounce above support")
             }
-            technical.momentumSummary.startsWith("Bearish") -> {
-                bearScore += 1
-                reasons.add("Bearish momentum")
+            nearRes && !latest.isBullish -> {
+                srBear = 9
+                srDetail = "Rejected near resistance"
+                bearReasons.add("Rejection at resistance")
+            }
+            nearestRes != null && latest.close > nearestRes -> {
+                srBull = 9
+                srDetail = "Trading above resistance"
+                bullReasons.add("Cleared resistance")
+            }
+            nearestSup != null && latest.close < nearestSup -> {
+                srBear = 9
+                srDetail = "Broken below support"
+                bearReasons.add("Below support")
+            }
+            nearRes && latest.isBullish -> {
+                // Bullish approaching ceiling — reduced upside room
+                srBull = 3
+                srBear = 4
+                srDetail = "Approaching resistance"
+                cautionReasons.add("Near overhead resistance")
+            }
+            nearSup && !latest.isBullish -> {
+                srBear = 3
+                srBull = 4
+                srDetail = "Approaching support"
+                cautionReasons.add("Near underlying support")
+            }
+            else -> {
+                val midRef = candles.takeLast(min(12, candles.size)).map { it.close }.average()
+                if (latest.close >= midRef) {
+                    srBull = 7
+                    srBear = 2
+                    srDetail = "Clear upside structure"
+                } else {
+                    srBear = 7
+                    srBull = 2
+                    srDetail = "Clear downside structure"
+                }
             }
         }
-        when {
-            technical.structureSummary.contains("Bullish") -> bullScore += 1
-            technical.structureSummary.contains("Bearish") -> bearScore += 1
-        }
+        breakdown.add(com.example.domain.model.ScoreComponent("Support & Resistance", 10, srBull, srBear, srDetail))
 
-        // 6. Bollinger extreme reversion check
-        val latestClose = candles.last().close
-        if (technical.bollingerUpper != null && technical.bollingerLower != null) {
-            if (latestClose > technical.bollingerUpper) {
-                reasons.add("Above upper Bollinger band")
-            } else if (latestClose < technical.bollingerLower) {
-                reasons.add("Below lower Bollinger band")
+        // 7. Volatility & Market Structure (10 points max — Bollinger Bands + ATR + multi-bar consistency)
+        var volBull = 0
+        var volBear = 0
+        val extremeVolatility = technical.volatilitySummary.startsWith("Sudden")
+        val lowVolatility = technical.volatilitySummary.startsWith("Low Volatility")
+        var volDetail = technical.volatilitySummary
+        if (candles.size >= 15) {
+            activeMaxWeight += 10
+            val bbMid = technical.bollingerMid
+            val bbUp = technical.bollingerUpper
+            val bbLow = technical.bollingerLower
+            when {
+                extremeVolatility -> {
+                    volBull = 3
+                    volBear = 3
+                    volDetail = "Volatility spike caution"
+                    cautionReasons.add("Sudden volatility spike")
+                }
+                lowVolatility -> {
+                    volBull = 4
+                    volBear = 4
+                    volDetail = "Low-volatility squeeze"
+                }
+                bbMid != null && bbUp != null && bbLow != null -> {
+                    if (latest.close > bbUp + avgRange * 0.45) {
+                        if (latest.isBullish && latest.upperWickRatio < 0.35) {
+                            volBull = 6
+                            volBear = 1
+                            volDetail = "Upper-BB expansion"
+                        } else {
+                            volBull = 4
+                            volBear = 3
+                            volDetail = "Extended above upper BB"
+                        }
+                    } else if (latest.close < bbLow - avgRange * 0.45) {
+                        if (!latest.isBullish && latest.lowerWickRatio < 0.35) {
+                            volBear = 6
+                            volBull = 1
+                            volDetail = "Lower-BB expansion"
+                        } else {
+                            volBear = 4
+                            volBull = 3
+                            volDetail = "Extended below lower BB"
+                        }
+                    } else if (latest.close >= bbMid) {
+                        volBull = 9
+                        volDetail = "Healthy upper-BB trend"
+                    } else {
+                        volBear = 9
+                        volDetail = "Healthy lower-BB trend"
+                    }
+                }
+                else -> {
+                    val mom = technical.momentumSummary
+                    if (mom.startsWith("Bullish")) {
+                        volBull = 8
+                    } else if (mom.startsWith("Bearish")) {
+                        volBear = 8
+                    } else {
+                        volBull = 4
+                        volBear = 4
+                    }
+                }
             }
         }
+        breakdown.add(com.example.domain.model.ScoreComponent("Volatility & Structure", 10, volBull, volBear, volDetail))
 
-        // 7. Multi-timeframe confirmation (strictly from real reconstructed higher TF bars)
+        // Higher-timeframe informational summary (not double-counted as synthetic points when chart is already same series)
         val higherAvailable = multiTimeframes.filter { it.available }
-        val bullHigher = higherAvailable.count { it.bias == "Bullish" }
-        val bearHigher = higherAvailable.count { it.bias == "Bearish" }
         val higherTfText = if (higherAvailable.isEmpty()) {
             "Unavailable"
         } else {
             higherAvailable.joinToString(" • ") { "${it.timeframe.code}: ${it.bias}" }
         }
-        if (bullHigher > bearHigher) bullScore += 1
-        if (bearHigher > bullHigher) bearScore += 1
+
+        val rawBull = breakdown.sumOf { it.bullishPoints }
+        val rawBear = breakdown.sumOf { it.bearishPoints }
+        // Normalize to 0..100 based on verified available weight points (never fabricating missing MACD/RSI)
+        val denom = activeMaxWeight.coerceAtLeast(1)
+        val normBull = ((rawBull * 100.0) / denom).toInt().coerceIn(0, 100)
+        val normBear = ((rawBear * 100.0) / denom).toInt().coerceIn(0, 100)
+        val dominantScore = max(normBull, normBear)
+        val scoreMargin = abs(normBull - normBear)
+
+        val trendBullConfirmed = emaBull >= 11
+        val trendBearConfirmed = emaBear >= 11
+        val paBullConfirmed = paBull >= 7 || candleBull >= 11
+        val paBearConfirmed = paBear >= 7 || candleBear >= 11
+
+        val missingCriticalMetadata = !assetVerified && !timeframeVerified
+        val strongBullOk = normBull >= 75 && scoreMargin >= 25 && trendBullConfirmed && paBullConfirmed && candles.size >= 18
+        val bullOk = normBull >= 65 && scoreMargin >= 18 && (trendBullConfirmed || paBullConfirmed)
+        val strongBearOk = normBear >= 75 && scoreMargin >= 25 && trendBearConfirmed && paBearConfirmed && candles.size >= 18
+        val bearOk = normBear >= 65 && scoreMargin >= 18 && (trendBearConfirmed || paBearConfirmed)
+
+        val direction: SignalDirection
+        val strengthLabel: String
+        when {
+            isDataStale -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+            missingCriticalMetadata -> {
+                direction = SignalDirection.NO_TRADE
+                strengthLabel = "NO TRADE"
+            }
+            candles.size < 15 -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+            !assetVerified || !timeframeVerified -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+            extremeVolatility && scoreMargin < 35 -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+            detectedPattern == CandlePattern.DOJI && scoreMargin < 30 -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+            countdownIsFinalTwoSeconds && dominantScore < 72 -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+            strongBullOk -> {
+                direction = SignalDirection.BUY_UP
+                strengthLabel = "Strong UP"
+            }
+            strongBearOk -> {
+                direction = SignalDirection.SELL_DOWN
+                strengthLabel = "Strong DOWN"
+            }
+            bullOk -> {
+                direction = SignalDirection.BUY_UP
+                strengthLabel = "UP"
+            }
+            bearOk -> {
+                direction = SignalDirection.SELL_DOWN
+                strengthLabel = "DOWN"
+            }
+            else -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+            }
+        }
 
         val marketDirection = when {
-            bullScore >= bearScore + 2 -> "Bullish"
-            bearScore >= bullScore + 2 -> "Bearish"
+            normBull >= normBear + 12 -> "Bullish"
+            normBear >= normBull + 12 -> "Bearish"
             else -> "Sideways"
         }
 
-        val extremeVolatility = technical.volatilitySummary.startsWith("Sudden")
         val marketCondition = when {
             candles.size < 15 -> "Insufficient History (${candles.size} candles)"
             extremeVolatility -> "High Volatility Spike"
-            abs(bullScore - bearScore) >= 4 -> "Strong Trend"
-            abs(bullScore - bearScore) >= 2 -> "Weak Trend"
-            else -> "Sideways / Consolidating"
+            lowVolatility -> "Low Volatility / Tight Range"
+            scoreMargin >= 35 -> "Strong Trend"
+            scoreMargin >= 18 -> "Moderate Trend"
+            else -> "Sideways / Conflicting"
         }
 
-        val netDiff = bullScore - bearScore
-        val missingCriticalMetadata = !assetVerified && !timeframeVerified
-        val direction = when {
-            isDataStale -> SignalDirection.WAIT
-            missingCriticalMetadata -> SignalDirection.NO_TRADE
-            candles.size < 15 -> SignalDirection.WAIT
-            !assetVerified || !timeframeVerified -> SignalDirection.WAIT
-            extremeVolatility && abs(netDiff) < 4 -> SignalDirection.WAIT
-            detectedPattern == CandlePattern.DOJI && abs(netDiff) < 4 -> SignalDirection.WAIT
-            countdownIsFinalTwoSeconds && abs(netDiff) < 4 -> SignalDirection.WAIT
-            netDiff >= 3 -> SignalDirection.BUY_UP
-            netDiff <= -3 -> SignalDirection.SELL_DOWN
-            else -> SignalDirection.WAIT
+        val mainReasons = when (direction) {
+            SignalDirection.BUY_UP -> (bullReasons + cautionReasons).distinct().take(4)
+            SignalDirection.SELL_DOWN -> (bearReasons + cautionReasons).distinct().take(4)
+            SignalDirection.WAIT -> (cautionReasons + bullReasons.take(2) + bearReasons.take(2)).distinct().take(4)
+                .ifEmpty { listOf("Conflicting or low-margin indicator score ($normBull vs $normBear)") }
+            SignalDirection.NO_TRADE -> listOf("Missing critical chart metadata or <6 candles")
         }
+
+        val indicatorAgreementSummary = buildList {
+            add("EMA: $emaDetail")
+            technical.rsi14?.let { add("RSI: ${String.format("%.1f", it)}") }
+            technical.macdHistogram?.let { add("MACD: ${if (it >= 0) "+" else "-"}") }
+            add("PA: ${priceAction.event}")
+        }.joinToString(" • ")
 
         val rationale = buildString {
-            append("On-device OHLC engine analyzed ${candles.size} recognized candles. ")
-            if (reasons.isNotEmpty()) {
-                append("Evidence: ${reasons.joinToString(", ")}. ")
+            append("Weighted engine scored ${candles.size} unique candles: Bull=$normBull/100, Bear=$normBear/100 (verified weight $activeMaxWeight/100). ")
+            if (mainReasons.isNotEmpty()) {
+                append("Factors: ${mainReasons.joinToString(", ")}. ")
             }
             when {
-                isDataStale ->
-                    append("Captured frame is stale; held at WAIT for a fresh scan.")
-                missingCriticalMetadata ->
-                    append("NO TRADE: Asset pair and chart timeframe could not be verified from screen.")
-                candles.size < 15 ->
-                    append("Fewer than 15 candles recognized (RSI 14 & ATR 14 unavailable); held at WAIT.")
-                !assetVerified || !timeframeVerified ->
-                    append("Directional bias looks $marketDirection, held at WAIT until asset/timeframe header is verified.")
-                direction == SignalDirection.WAIT ->
-                    append("Conflicting or weak evidence (net score $netDiff); waiting for stronger confirmation.")
-                else ->
-                    append("Confluence score ${if (netDiff > 0) "+$netDiff" else netDiff} favors ${direction.label}.")
+                isDataStale -> append("Frame is stale; held at WAIT.")
+                missingCriticalMetadata -> append("NO TRADE: Asset pair and chart timeframe unreadable.")
+                candles.size < 15 -> append("Fewer than 15 candles (RSI/ATR unavailable); held at WAIT.")
+                !assetVerified || !timeframeVerified -> append("Market bias is $marketDirection, held at WAIT until asset & timeframe headers verify.")
+                direction == SignalDirection.WAIT -> append("Held at WAIT: insufficient confluence margin (Bull=$normBull vs Bear=$normBear).")
+                else -> append("Decision: $strengthLabel (score $dominantScore/100).")
             }
         }
 
         return LocalSignalSynthesis(
             direction = direction,
+            signalStrengthLabel = strengthLabel,
+            signalScore = dominantScore,
+            bullishScore = normBull,
+            bearishScore = normBear,
+            scoreBreakdown = breakdown,
+            mainReasons = mainReasons,
+            indicatorAgreementSummary = indicatorAgreementSummary,
             marketDirection = marketDirection,
             marketCondition = marketCondition,
             candlestickPattern = detectedPattern.displayName,

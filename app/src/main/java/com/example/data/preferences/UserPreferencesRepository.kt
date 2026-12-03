@@ -24,6 +24,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DEMO_MODE = booleanPreferencesKey("demo_mode")
         val AUTO_FINAL_VERIFY = booleanPreferencesKey("auto_final_verify")
         val SIGNAL_NOTIFICATIONS = booleanPreferencesKey("signal_notifications")
+        val SIGNAL_SOUND = booleanPreferencesKey("signal_sound")
         val SCANNING_ANIMATION = booleanPreferencesKey("scanning_animation")
         val LASER_INTENSITY = stringPreferencesKey("laser_intensity")
         val LASER_PARTICLES = booleanPreferencesKey("laser_particles")
@@ -41,6 +42,7 @@ class UserPreferencesRepository(private val context: Context) {
             isDemoMode = prefs[Keys.DEMO_MODE] ?: true,
             autoFinalVerifyAtTwoSeconds = prefs[Keys.AUTO_FINAL_VERIFY] ?: true,
             signalNotificationsEnabled = prefs[Keys.SIGNAL_NOTIFICATIONS] ?: true,
+            signalSoundEnabled = prefs[Keys.SIGNAL_SOUND] ?: true,
             scanningAnimationEnabled = prefs[Keys.SCANNING_ANIMATION] ?: true,
             laserBeamIntensity = LaserBeamIntensity.entries.firstOrNull {
                 it.name == prefs[Keys.LASER_INTENSITY]
@@ -72,6 +74,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setSignalNotifications(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SIGNAL_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setSignalSoundEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SIGNAL_SOUND] = enabled }
     }
 
     suspend fun setScanningAnimationEnabled(enabled: Boolean) {

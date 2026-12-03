@@ -86,6 +86,7 @@ fun SettingsScreen(
     onToggleAutoFinalVerify: (Boolean) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
     onToggleSignalNotifications: (Boolean) -> Unit,
+    onToggleSignalSound: (Boolean) -> Unit,
     onToggleScanningAnimation: (Boolean) -> Unit,
     onSelectLaserIntensity: (LaserBeamIntensity) -> Unit,
     onToggleLaserParticles: (Boolean) -> Unit,
@@ -294,6 +295,12 @@ fun SettingsScreen(
                             subtitle = "Posts an instant Android notification when analysis produces a signal.",
                             checked = settings.signalNotificationsEnabled,
                             onCheckedChange = onToggleSignalNotifications
+                        )
+                        SettingToggleRow(
+                            title = "Signal Completion Sound",
+                            subtitle = "Plays a short alert chime when UP or DOWN signal analysis completes.",
+                            checked = settings.signalSoundEnabled,
+                            onCheckedChange = onToggleSignalSound
                         )
                     }
                 }

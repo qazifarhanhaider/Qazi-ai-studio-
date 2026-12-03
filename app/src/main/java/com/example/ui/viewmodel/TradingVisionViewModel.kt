@@ -220,6 +220,10 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch { prefsRepo.setSignalNotifications(enabled) }
     }
 
+    fun setSignalSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setSignalSoundEnabled(enabled) }
+    }
+
     fun setScanningAnimationEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setScanningAnimationEnabled(enabled) }
     }
@@ -246,6 +250,10 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     fun markBacktestOutcome(signalId: Long, outcome: String) {
         viewModelScope.launch { signalRepo.updateBacktestOutcome(signalId, outcome) }
+    }
+
+    fun evaluateSignalPrice(signalId: Long, subsequentPrice: Double) {
+        viewModelScope.launch { signalRepo.evaluateAgainstMarketPrice(signalId, subsequentPrice) }
     }
 
     fun clearAllHistory() {

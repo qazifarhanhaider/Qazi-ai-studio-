@@ -17,6 +17,7 @@ import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
+import android.media.RingtoneManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -44,6 +45,7 @@ import com.example.domain.analysis.ChartOcrAnalyzer
 import com.example.domain.analysis.TradingSignalEngine
 import com.example.domain.model.AnalysisProgress
 import com.example.domain.model.ScanStage
+import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
 import com.example.domain.trading.AutoTradeDecision
@@ -544,6 +546,11 @@ class TradingVisionService : Service() {
                     }
                 }
 
+                if (settings.signalSoundEnabled &&
+                    result.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN)
+                ) {
+                    playSignalCompletionChime()
+                }
                 if (settings.signalNotificationsEnabled) {
                     postSignalNotification(result)
                 }
@@ -694,13 +701,20 @@ class TradingVisionService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notification = NotificationCompat.Builder(this, SIGNAL_CHANNEL_ID)
-            .setContentTitle("${result.assetName}: ${result.direction.actionTitle}")
-            .setContentText("${result.detectedTimeframeLabel} • ${result.marketTrend} • ${result.candlestickPattern}")
+            .setContentTitle("${result.assetName}: ${result.signalStrengthLabel}")
+            .setContentText("${result.detectedTimeframeLabel} • Score ${result.signalScore}/100 • ${result.marketTrend}")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .build()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(SIGNAL_NOTIFICATION_ID, notification)
+    }
+
+    private fun playSignalCompletionChime() {
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) ?: return
+            RingtoneManager.getRingtone(applicationContext, uri)?.play()
+        }
     }
 }
