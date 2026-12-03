@@ -1,0 +1,231 @@
+package com.example.domain.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class SignalDirection(val label: String, val actionTitle: String) {
+    BUY_UP("BUY / UP", "UP"),
+    SELL_DOWN("SELL / DOWN", "DOWN"),
+    WAIT("WAIT", "WAIT"),
+    NO_TRADE("NO TRADE", "NO TRADE")
+}
+
+@Serializable
+enum class ChartTimeframe(val code: String, val label: String, val seconds: Int) {
+    S15("15s", "15-second", 15),
+    S30("30s", "30-second", 30),
+    M1("1m", "1-minute", 60),
+    M5("5m", "5-minute", 300),
+    M15("15m", "15-minute", 900),
+    H1("1h", "1-hour", 3600)
+}
+
+@Serializable
+enum class AiModelProfile(
+    val modelId: String,
+    val displayName: String,
+    val subtitle: String,
+    val usesLowThinking: Boolean
+) {
+    GEMINI_4_HYDROGEN(
+        modelId = "gemini-4-hydrogen",
+        displayName = "Gemini 4 Hydrogen",
+        subtitle = "Default flagship multimodal vision (LOW thinking)",
+        usesLowThinking = true
+    ),
+    GEMINI_3_8_FLASH(
+        modelId = "gemini-3.8-flash",
+        displayName = "Gemini 3.8 Flash",
+        subtitle = "High-speed multimodal vision (LOW thinking)",
+        usesLowThinking = true
+    ),
+    GEMINI_3_5_FLASH_LITE(
+        modelId = "gemini-3.5-flash-lite",
+        displayName = "Gemini 3.5 Flash-Lite",
+        subtitle = "Ultra-fast verification & failover (MINIMAL thinking)",
+        usesLowThinking = false
+    ),
+    GEMINI_4_ARGON(
+        modelId = "gemini-4-argon",
+        displayName = "Gemini 4 Argon",
+        subtitle = "Deep multi-factor reasoning (requires Blaze plan)",
+        usesLowThinking = true
+    );
+
+    companion object {
+        fun fromModelId(id: String): AiModelProfile =
+            entries.firstOrNull { it.modelId == id } ?: GEMINI_4_HYDROGEN
+    }
+}
+
+@Serializable
+enum class CandlePattern(val displayName: String) {
+    BULLISH_ENGULFING("Bullish Engulfing"),
+    BEARISH_ENGULFING("Bearish Engulfing"),
+    HAMMER("Hammer"),
+    SHOOTING_STAR("Shooting Star"),
+    DOJI("Doji"),
+    PIN_BAR("Pin Bar"),
+    NONE("No Classic Pattern")
+}
+
+@Serializable
+data class DetectedCandle(
+    val index: Int,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val isBullish: Boolean,
+    val bodyRatio: Double,
+    val upperWickRatio: Double,
+    val lowerWickRatio: Double,
+    val closePositionRatio: Double,
+    val pattern: CandlePattern = CandlePattern.NONE
+)
+
+@Serializable
+data class TechnicalSnapshot(
+    val candleCount: Int,
+    val ema9: Double? = null,
+    val ema20: Double? = null,
+    val ema50: Double? = null,
+    val ema200: Double? = null,
+    val emaStatus: String = "Unavailable",
+    val rsi14: Double? = null,
+    val rsiStatus: String = "Unavailable",
+    val macdLine: Double? = null,
+    val macdSignal: Double? = null,
+    val macdHistogram: Double? = null,
+    val macdStatus: String = "Unavailable",
+    val bollingerUpper: Double? = null,
+    val bollingerMid: Double? = null,
+    val bollingerLower: Double? = null,
+    val bollingerStatus: String = "Unavailable",
+    val atr14: Double? = null,
+    val atrStatus: String = "Unavailable",
+    val stochRsiK: Double? = null,
+    val stochRsiD: Double? = null,
+    val stochRsiStatus: String = "Unavailable",
+    val maCrossover: String = "Unavailable",
+    val structureSummary: String = "Insufficient Candles",
+    val momentumSummary: String = "Unavailable",
+    val volatilitySummary: String = "Unavailable",
+    val trendReversalDetected: Boolean = false
+)
+
+@Serializable
+data class PriceActionSnapshot(
+    val supportLevels: List<Double> = emptyList(),
+    val resistanceLevels: List<Double> = emptyList(),
+    val event: String = "Unavailable",
+    val status: String = "Unconfirmed",
+    val confirmed: Boolean = false
+)
+
+@Serializable
+data class TimeframeReading(
+    val timeframe: ChartTimeframe,
+    val bias: String,
+    val available: Boolean,
+    val note: String
+)
+
+@Serializable
+data class CountdownInfo(
+    val rawLabel: String? = null,
+    val secondsRemaining: Int? = null,
+    val isFinalTwoSecondsWindow: Boolean = false
+)
+
+@Serializable
+enum class ScanStage(val label: String, val progress: Float) {
+    IDLE("Standing by", 0f),
+    CAPTURING("Capturing visible chart frame...", 0.12f),
+    CROPPING("Detecting chart boundaries & indicator panes...", 0.24f),
+    CV_CANDLES("Detecting candles, bodies, wicks & S/R levels...", 0.40f),
+    OCR_LABELS("Auto-detecting asset, timeframe, expiry & prices...", 0.56f),
+    LOCAL_TA("Computing EMAs, RSI, MACD, Bollinger, Momentum & Volatility...", 0.72f),
+    AI_VISION("Verifying chart & structure with Gemini Vision...", 0.86f),
+    SECONDARY_VERIFY("Cross-verifying higher timeframe & final signal...", 0.94f),
+    COMPLETE("Analysis complete", 1f),
+    PAUSED("Analysis paused", 0f),
+    ERROR("Scan interrupted", 0f)
+}
+
+@Serializable
+data class AnalysisProgress(
+    val stage: ScanStage = ScanStage.IDLE,
+    val detail: String = "Ready to analyze",
+    val countdown: CountdownInfo = CountdownInfo()
+)
+
+@Serializable
+data class TradingSignalResult(
+    val id: Long = 0L,
+    val assetName: String,
+    val assetNeedsVerification: Boolean = false,
+    val assetDetectionSource: String = "Unavailable",
+    val detectedTimeframeLabel: String = "UNKNOWN TIMEFRAME",
+    val timeframe: ChartTimeframe? = null,
+    val detectedExpiryLabel: String = "UNKNOWN EXPIRY",
+    val direction: SignalDirection,
+    val timestampMillis: Long,
+    val marketTrend: String,
+    val marketCondition: String,
+    val emaSummary: String,
+    val rsiSummary: String,
+    val macdSummary: String,
+    val bollingerSummary: String = "Unavailable",
+    val priceActionSummary: String,
+    val supportResistanceSummary: String = "Unavailable",
+    val candlestickPattern: String,
+    val momentumSummary: String = "Unavailable",
+    val volatilitySummary: String = "Unavailable",
+    val higherTimeframeSummary: String = "Unavailable",
+    val timeframeAgreement: List<TimeframeReading>,
+    val technicalSnapshot: TechnicalSnapshot,
+    val priceAction: PriceActionSnapshot,
+    val explanation: String,
+    val dataQuality: String,
+    val historicalConfidencePercent: Int? = null,
+    val historicalSampleCount: Int = 0,
+    val modelUsed: String,
+    val secondaryVerificationStatus: String,
+    val ocrDetectedPrice: String? = null,
+    val countdownAtScan: String? = null,
+    val isDemoMode: Boolean = true,
+    val backtestOutcome: String = "PENDING"
+)
+
+@Serializable
+enum class LaserBeamIntensity(val label: String) {
+    STANDARD("Balanced Neon"),
+    HIGH("High-Contrast Holographic")
+}
+
+data class UserSettings(
+    val primaryModel: AiModelProfile = AiModelProfile.GEMINI_4_HYDROGEN,
+    val secondaryVerificationEnabled: Boolean = true,
+    val isDemoMode: Boolean = true,
+    val autoFinalVerifyAtTwoSeconds: Boolean = true,
+    val signalNotificationsEnabled: Boolean = true,
+    val scanningAnimationEnabled: Boolean = true,
+    val laserBeamIntensity: LaserBeamIntensity = LaserBeamIntensity.HIGH,
+    val laserParticlesEnabled: Boolean = true,
+    val autoTradeEnabled: Boolean = false,
+    val maxTradeAmountUsd: Double = 10.0,
+    val dailyLossLimitUsd: Double = 50.0,
+    val authorizedBrokerConnected: Boolean = false
+)
+
+data class ExecutionLogItem(
+    val id: Long = 0L,
+    val timestampMillis: Long,
+    val assetName: String,
+    val expiryLabel: String,
+    val signalDirection: String,
+    val amountUsd: Double,
+    val status: String,
+    val reason: String
+)

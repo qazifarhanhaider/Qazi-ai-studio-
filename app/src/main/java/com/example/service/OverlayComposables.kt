@@ -1,0 +1,804 @@
+package com.example.service
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Minimize
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.LaserBeamIntensity
+import com.example.domain.model.SignalDirection
+import com.example.domain.model.TradingSignalResult
+import com.example.domain.model.UserSettings
+import com.example.ui.theme.CyberViolet
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.GlassSurface
+import com.example.ui.theme.GlassSurfaceElevated
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.PureBlack
+import com.example.ui.theme.SignalBuyGreen
+import com.example.ui.theme.SignalNeutralGray
+import com.example.ui.theme.SignalSellRed
+import com.example.ui.theme.SignalWaitAmber
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TradingVisionTheme
+import kotlin.math.cos
+import kotlin.math.sin
+
+@Composable
+fun FloatingOrbLogo(
+    isScanning: Boolean,
+    isPaused: Boolean,
+    countdownLabel: String?,
+    onDrag: (dx: Float, dy: Float) -> Unit,
+    onTap: () -> Unit
+) {
+    TradingVisionTheme {
+        val transition = rememberInfiniteTransition(label = "orb_anim")
+        val rotation by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (isScanning) 1400 else 4200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "orb_rotation"
+        )
+        val pulse by transition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(if (isScanning) 650 else 1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_pulse"
+        )
+
+        val orbDesc = stringResource(R.string.overlay_logo_cd)
+        Box(
+            modifier = Modifier
+                .size(68.dp)
+                .semantics { contentDescription = orbDesc }
+                .testTag("floating_ai_logo")
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount.x, dragAmount.y)
+                    }
+                }
+                .clickable { onTap() },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val radius = size.minDimension / 2f - 4.dp.toPx()
+                val center = Offset(size.width / 2f, size.height / 2f)
+
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            NeonCyan.copy(alpha = 0.30f * pulse),
+                            CyberViolet.copy(alpha = 0.16f * pulse),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius + 6.dp.toPx()
+                    ),
+                    radius = radius + 6.dp.toPx(),
+                    center = center
+                )
+
+                drawCircle(
+                    color = PureBlack.copy(alpha = 0.84f),
+                    radius = radius - 3.dp.toPx(),
+                    center = center
+                )
+
+                rotate(degrees = rotation, pivot = center) {
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(
+                                NeonCyan,
+                                ElectricBlue,
+                                CyberViolet,
+                                if (isScanning) SignalBuyGreen else NeonCyan
+                            ),
+                            center = center
+                        ),
+                        radius = radius - 2.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            (if (isPaused) SignalWaitAmber else NeonCyan).copy(alpha = 0.9f * pulse),
+                            ElectricBlue.copy(alpha = 0.38f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = 16.dp.toPx()
+                    ),
+                    radius = 14.dp.toPx(),
+                    center = center
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (isPaused) "II" else "AI",
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = JetBrainsMonoFamily
+                )
+                if (!countdownLabel.isNullOrBlank()) {
+                    Text(
+                        text = countdownLabel,
+                        color = NeonCyan,
+                        fontSize = 8.sp,
+                        fontFamily = JetBrainsMonoFamily
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-chart transparent holographic laser scanner rendered directly above the active chart
+ * without intercepting touches or modifying the underlying trading application.
+ */
+@Composable
+fun ChartLaserScanningOverlay(
+    progress: AnalysisProgress,
+    beamIntensity: LaserBeamIntensity,
+    particlesEnabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    TradingVisionTheme {
+        val infinite = rememberInfiniteTransition(label = "chart_laser_overlay")
+        // Continuous top-to-bottom sweep across the chart area
+        val primarySweep by infinite.animateFloat(
+            initialValue = 0.04f,
+            targetValue = 0.96f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1750, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "primary_sweep"
+        )
+        val reflectionPhase by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "reflection_phase"
+        )
+        val edgeGlow by infinite.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "edge_glow"
+        )
+
+        val alphaScale = if (beamIntensity == LaserBeamIntensity.HIGH) 1.0f else 0.72f
+        val particleSeeds = remember {
+            listOf(0.10f, 0.21f, 0.34f, 0.48f, 0.59f, 0.71f, 0.83f, 0.92f)
+        }
+
+        Box(modifier = modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val chartTop = h * 0.07f
+                val chartBottom = h * 0.91f
+                val chartH = (chartBottom - chartTop).coerceAtLeast(1f)
+
+                // 1. Transparent holographic scanning veil
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            ElectricBlue.copy(alpha = 0.06f * alphaScale),
+                            NeonCyan.copy(alpha = 0.03f * alphaScale),
+                            CyberViolet.copy(alpha = 0.07f * alphaScale)
+                        ),
+                        startY = chartTop,
+                        endY = chartBottom
+                    ),
+                    topLeft = Offset(0f, chartTop),
+                    size = Size(w, chartH)
+                )
+
+                // 2. Glowing chart boundary edges
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(
+                            NeonCyan.copy(alpha = 0.75f * edgeGlow * alphaScale),
+                            CyberViolet.copy(alpha = 0.75f * edgeGlow * alphaScale),
+                            SignalBuyGreen.copy(alpha = 0.7f * edgeGlow * alphaScale)
+                        )
+                    ),
+                    topLeft = Offset(8.dp.toPx(), chartTop),
+                    size = Size((w - 16.dp.toPx()).coerceAtLeast(1f), chartH),
+                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                    style = Stroke(width = 2.5.dp.toPx())
+                )
+
+                // 3. Animated diagonal holographic light reflections
+                val reflX = (reflectionPhase * w * 1.6f) - w * 0.3f
+                drawLine(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            NeonCyan.copy(alpha = 0.22f * alphaScale),
+                            CyberViolet.copy(alpha = 0.20f * alphaScale),
+                            Color.Transparent
+                        ),
+                        start = Offset(reflX - 90f, chartTop),
+                        end = Offset(reflX + 90f, chartBottom)
+                    ),
+                    start = Offset(reflX - 40f, chartTop),
+                    end = Offset(reflX + 120f, chartBottom),
+                    strokeWidth = 56.dp.toPx()
+                )
+
+                // 4. Multiple thick horizontal neon laser beams (Blue, Cyan, Purple, Green) sweeping top -> bottom
+                val beams = listOf(
+                    Triple(0f, ElectricBlue, 7.dp.toPx()),
+                    Triple(0.055f, NeonCyan, 9.dp.toPx()),
+                    Triple(0.11f, CyberViolet, 7.dp.toPx()),
+                    Triple(0.165f, SignalBuyGreen, 8.dp.toPx())
+                )
+
+                beams.forEach { (offsetFraction, beamColor, coreThickness) ->
+                    val frac = (primarySweep + offsetFraction) % 1.0f
+                    val y = chartTop + frac * chartH
+
+                    // Wide neon halo glow
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                beamColor.copy(alpha = 0.36f * alphaScale),
+                                beamColor.copy(alpha = 0.62f * alphaScale),
+                                beamColor.copy(alpha = 0.36f * alphaScale),
+                                Color.Transparent
+                            ),
+                            startY = y - 28.dp.toPx(),
+                            endY = y + 28.dp.toPx()
+                        ),
+                        topLeft = Offset(8.dp.toPx(), y - 28.dp.toPx()),
+                        size = Size((w - 16.dp.toPx()).coerceAtLeast(1f), 56.dp.toPx())
+                    )
+
+                    // Thick bright horizontal laser beam
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            listOf(
+                                Color.Transparent,
+                                beamColor.copy(alpha = 0.95f),
+                                Color.White.copy(alpha = 0.95f),
+                                beamColor.copy(alpha = 0.95f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(8.dp.toPx(), y),
+                        end = Offset(w - 8.dp.toPx(), y),
+                        strokeWidth = coreThickness,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Glowing edge anchors
+                    drawCircle(
+                        color = beamColor.copy(alpha = 0.9f),
+                        radius = 6.dp.toPx(),
+                        center = Offset(12.dp.toPx(), y)
+                    )
+                    drawCircle(
+                        color = beamColor.copy(alpha = 0.9f),
+                        radius = 6.dp.toPx(),
+                        center = Offset(w - 12.dp.toPx(), y)
+                    )
+
+                    // Light particles trailing the active beam
+                    if (particlesEnabled) {
+                        particleSeeds.forEachIndexed { idx, xSeed ->
+                            val px = w * xSeed + sin(reflectionPhase * 6.28f + idx) * 14.dp.toPx()
+                            val py = y + cos(reflectionPhase * 6.28f + idx * 1.7f) * 18.dp.toPx()
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(beamColor.copy(alpha = 0.9f), Color.Transparent),
+                                    center = Offset(px, py),
+                                    radius = 9.dp.toPx()
+                                ),
+                                radius = 9.dp.toPx(),
+                                center = Offset(px, py)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 2.dp.toPx(),
+                                center = Offset(px, py)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Live stage telemetry chip pinned cleanly at top edge without hiding the chart candles
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = PureBlack.copy(alpha = 0.86f),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 42.dp, start = 16.dp, end = 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${(progress.stage.progress * 100).toInt()}%",
+                        color = SignalBuyGreen,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = progress.stage.label,
+                        color = TextPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FloatingAnalysisPanel(
+    progress: AnalysisProgress,
+    isScanning: Boolean,
+    isPaused: Boolean,
+    latestResult: TradingSignalResult?,
+    errorMessage: String?,
+    settings: UserSettings,
+    onScanNow: () -> Unit,
+    onCancelScan: () -> Unit,
+    onTogglePause: () -> Unit,
+    onMinimize: () -> Unit,
+    onStopService: () -> Unit,
+    onViewDetails: (Long) -> Unit,
+    onDismissResultOk: () -> Unit
+) {
+    TradingVisionTheme {
+        Surface(
+            modifier = Modifier
+                .widthIn(min = 310.dp, max = 360.dp)
+                .padding(8.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = PureBlack.copy(alpha = 0.90f),
+            border = BorderStroke(
+                width = 1.2.dp,
+                brush = Brush.linearGradient(listOf(NeonCyan.copy(alpha = 0.7f), CyberViolet.copy(alpha = 0.7f)))
+            ),
+            shadowElevation = 18.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(14.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Header Row (Zero manual asset/timeframe selectors)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI TRADING VISION",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = NeonCyan
+                        )
+                        Text(
+                            text = if (settings.isDemoMode) {
+                                "AUTO-DETECT • DEMO MODE"
+                            } else {
+                                "AUTO-DETECT • LIVE VISION"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            fontSize = 9.sp
+                        )
+                    }
+                    Row {
+                        IconButton(
+                            onClick = onTogglePause,
+                            modifier = Modifier.size(40.dp).testTag("overlay_pause_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isPaused) "Resume analysis" else "Pause analysis",
+                                tint = TextPrimary
+                            )
+                        }
+                        IconButton(
+                            onClick = onMinimize,
+                            modifier = Modifier.size(40.dp).testTag("overlay_minimize_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Minimize,
+                                contentDescription = "Minimize to floating logo",
+                                tint = TextPrimary
+                            )
+                        }
+                        IconButton(
+                            onClick = onStopService,
+                            modifier = Modifier.size(40.dp).testTag("overlay_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close floating assistant",
+                                tint = SignalSellRed
+                            )
+                        }
+                    }
+                }
+
+                // Compact live progress HUD while chart laser beams are running over the screen
+                if (isScanning) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = GlassSurfaceElevated,
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("SCANNING ACTIVE CHART", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+                                Text("${(progress.stage.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = SignalBuyGreen)
+                            }
+                            LinearProgressIndicator(
+                                progress = { progress.stage.progress.coerceIn(0.06f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = NeonCyan,
+                                trackColor = GlassSurface
+                            )
+                            Text(progress.detail, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            OutlinedButton(
+                                onClick = onCancelScan,
+                                modifier = Modifier.fillMaxWidth().height(40.dp).testTag("overlay_cancel_scan_button"),
+                                border = BorderStroke(1.dp, SignalWaitAmber),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalWaitAmber),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("CANCEL SCAN", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank() && !isScanning) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = SignalSellRed.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.5f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("SCAN INTERRUPTED", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
+                            Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        }
+                    }
+                }
+
+                // New Result Interface
+                if (latestResult != null && !isScanning) {
+                    FloatingSignalResultCard(
+                        result = latestResult,
+                        onOk = onDismissResultOk,
+                        onViewDetails = { onViewDetails(latestResult.id) },
+                        onScanAgain = onScanNow
+                    )
+                } else if (!isScanning) {
+                    Button(
+                        onClick = onScanNow,
+                        enabled = !isPaused,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("overlay_scan_now_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonCyan,
+                            contentColor = PureBlack
+                        ),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isPaused) "PAUSED — RESUME TO SCAN" else "SCAN VISIBLE CHART",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onStopService,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .testTag("overlay_stop_scanning_button"),
+                    border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalSellRed),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("STOP SCANNING", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FloatingSignalResultCard(
+    result: TradingSignalResult,
+    onOk: () -> Unit,
+    onViewDetails: () -> Unit,
+    onScanAgain: () -> Unit
+) {
+    val signalColor = when (result.direction) {
+        SignalDirection.BUY_UP -> SignalBuyGreen
+        SignalDirection.SELL_DOWN -> SignalSellRed
+        SignalDirection.WAIT -> SignalWaitAmber
+        SignalDirection.NO_TRADE -> SignalNeutralGray
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = GlassSurface.copy(alpha = 0.95f),
+        border = BorderStroke(1.2.dp, signalColor.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "AI ANALYSIS COMPLETE",
+                style = MaterialTheme.typography.labelSmall,
+                color = NeonCyan,
+                fontWeight = FontWeight.Bold
+            )
+
+            // Read-only automatically detected chart identity
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = GlassSurfaceElevated,
+                border = BorderStroke(1.dp, GlassBorder)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    SignalMetricRow("Detected Asset", result.assetName)
+                    SignalMetricRow("Chart Timeframe", result.detectedTimeframeLabel)
+                    SignalMetricRow("Trade Expiry", result.detectedExpiryLabel)
+                    if (result.assetNeedsVerification) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = SignalWaitAmber, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Verify asset pair in chart header",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SignalWaitAmber,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            SignalMetricRow("Market Trend", result.marketTrend)
+
+            HorizontalDivider(color = GlassBorder)
+            Text("Technical Analysis:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+            SignalMetricRow("EMA", result.emaSummary)
+            SignalMetricRow("RSI", result.rsiSummary)
+            SignalMetricRow("MACD", result.macdSummary)
+            SignalMetricRow("Support & Res", result.supportResistanceSummary)
+            SignalMetricRow("Pattern", result.candlestickPattern)
+            SignalMetricRow("Momentum", result.momentumSummary)
+            SignalMetricRow("Volatility", result.volatilitySummary)
+            SignalMetricRow("Data Quality", result.dataQuality)
+
+            // Final Result Banner
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = signalColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.2.dp, signalColor.copy(alpha = 0.75f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "FINAL RESULT:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = signalColor
+                    )
+                    Text(
+                        text = result.direction.actionTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = signalColor
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onOk,
+                    modifier = Modifier.weight(1f).height(44.dp).testTag("result_ok_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = signalColor, contentColor = PureBlack),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("OK", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onViewDetails,
+                    modifier = Modifier.weight(1.35f).height(44.dp).testTag("result_view_details_button"),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("VIEW DETAILS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            OutlinedButton(
+                onClick = onScanAgain,
+                modifier = Modifier.fillMaxWidth().height(42.dp).testTag("result_scan_again_button"),
+                border = BorderStroke(1.dp, CyberViolet.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("SCAN AGAIN", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Text(
+                text = "Analysis only • Auto Trade safety enforced • Verify manually.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+                fontSize = 9.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SignalMetricRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = "$label:",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            fontSize = 11.sp
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}

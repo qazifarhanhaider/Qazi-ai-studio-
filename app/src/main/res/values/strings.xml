@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">AI Trading Vision</string>
+    <string name="home_subtitle">Multimodal Chart Vision &amp; Technical Engine</string>
+    <string name="start_ai">START AI</string>
+    <string name="stop_scanning">STOP SCANNING</string>
+    <string name="demo_mode_badge">DEMO ANALYSIS MODE • NOT FINANCIAL ADVICE</string>
+    <string name="notification_channel_name">AI Trading Vision Scanner</string>
+    <string name="notification_channel_desc">Maintains the floating AI assistant and active chart capture session.</string>
+    <string name="overlay_logo_cd">AI Trading Vision floating assistant logo</string>
+    <string name="consent_screen_capture_title">Screen Capture Consent</string>
+    <string name="consent_screen_capture_body">AI Trading Vision captures only your visible chart region when you initiate a scan. Unrelated private notifications or outside apps are cropped out, and no trades are ever executed automatically.</string>
+</resources>

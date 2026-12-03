@@ -1,0 +1,6 @@
+{
+  "name": "AI Trading Vision",
+  "description": "Floating AI trading chart analyzer using Android screen capture, on-device candle/OCR vision, technical indicators, and multimodal Gemini Vision analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
