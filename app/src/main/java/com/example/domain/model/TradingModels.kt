@@ -194,7 +194,45 @@ data class ScoreComponent(
     val maxPoints: Int,
     val bullishPoints: Int,
     val bearishPoints: Int,
-    val detail: String
+    val detail: String,
+    val neutralPoints: Int = 0
+)
+
+@Serializable
+data class SupportResistanceAnalysis(
+    val nearestSupport: Double? = null,
+    val nearestResistance: Double? = null,
+    val distanceToSupport: Double? = null,
+    val distanceToResistance: Double? = null,
+    val distanceToSupportAtr: Double? = null,
+    val distanceToResistanceAtr: Double? = null,
+    val recentRejection: String = "None",
+    val breakoutStatus: String = "None",
+    val retestConfirmed: Boolean = false,
+    val riskLevel: String = "Unavailable",
+    val isBlockingUpside: Boolean = false,
+    val isBlockingDownside: Boolean = false,
+    val summary: String = "Unavailable"
+)
+
+@Serializable
+data class VolatilityAnalysis(
+    val atr14: Double? = null,
+    val baselineAtr: Double? = null,
+    val relativeAtrRatio: Double? = null,
+    val latestRangeAtrRatio: Double? = null,
+    val recentMomentumRatio: Double? = null,
+    val isConsolidating: Boolean = false,
+    val isTooWeakToTrade: Boolean = false,
+    val label: String = "Unavailable"
+)
+
+@Serializable
+data class SignalQualityCheckItem(
+    val name: String,
+    val passed: Boolean,
+    val status: String,
+    val critical: Boolean = false
 )
 
 @Serializable
@@ -204,14 +242,24 @@ data class TradingSignalResult(
     val assetNeedsVerification: Boolean = false,
     val assetDetectionSource: String = "Unavailable",
     val detectedTimeframeLabel: String = "UNKNOWN TIMEFRAME",
+    val timeframeNeedsVerification: Boolean = false,
     val timeframe: ChartTimeframe? = null,
     val detectedExpiryLabel: String = "UNKNOWN EXPIRY",
+    val expiryNeedsVerification: Boolean = false,
     val direction: SignalDirection,
     val signalStrengthLabel: String = direction.actionTitle,
     val signalScore: Int = 0,
     val bullishScore: Int = 0,
     val bearishScore: Int = 0,
+    val neutralConflictScore: Int = 0,
+    val missingIndicatorPenalty: Int = 0,
+    val missingIndicatorNote: String = "None",
+    val supportResistanceRisk: String = "Unavailable",
+    val shortDecisionReason: String = "",
     val scoreBreakdown: List<ScoreComponent> = emptyList(),
+    val supportResistanceAnalysis: SupportResistanceAnalysis = SupportResistanceAnalysis(),
+    val volatilityAnalysis: VolatilityAnalysis = VolatilityAnalysis(),
+    val qualityChecks: List<SignalQualityCheckItem> = emptyList(),
     val mainReasons: List<String> = emptyList(),
     val indicatorAgreementSummary: String = "Unavailable",
     val timestampMillis: Long,

@@ -235,6 +235,7 @@ class TradingSignalEngine(
         val recognizedCount = calibratedVision.recognizedCandlesCount
         val detectedCount = calibratedVision.detectedCandlesCount.coerceAtLeast(recognizedCount)
         val timeframeFound = resolvedTimeframe != null || !resolvedTimeframeLabel.contains("UNKNOWN", ignoreCase = true)
+        val expiryFound = !resolvedExpiryLabel.contains("UNKNOWN", ignoreCase = true)
         val finalWeightedSynthesis = withContext(Dispatchers.Default) {
             TechnicalAnalysisEngine.synthesizeLocalSignal(
                 candles = calibratedVision.candles,
@@ -249,7 +250,7 @@ class TradingSignalEngine(
             )
         }
 
-        // Fused signal gate: combine weighted OHLC engine with AI Vision without unnecessary WAIT downgrades
+        // Fused signal gate: combine weighted OHLC engine with AI Vision without forcing weak/unsafe entries
         val safeDirection = when {
             recognizedCount < 6 -> SignalDirection.NO_TRADE
             needsAssetVerify && !timeframeFound -> SignalDirection.NO_TRADE
@@ -257,21 +258,30 @@ class TradingSignalEngine(
             isDataStale -> SignalDirection.WAIT
             recognizedCount < 15 -> SignalDirection.WAIT
             needsAssetVerify || !timeframeFound -> SignalDirection.WAIT
+            finalWeightedSynthesis.volatilityAnalysis.isTooWeakToTrade -> SignalDirection.WAIT
+            finalWeightedSynthesis.direction == SignalDirection.WAIT &&
+                (finalWeightedSynthesis.supportResistanceAnalysis.isBlockingUpside &&
+                    finalWeightedSynthesis.bullishScore >= finalWeightedSynthesis.bearishScore) -> SignalDirection.WAIT
+            finalWeightedSynthesis.direction == SignalDirection.WAIT &&
+                (finalWeightedSynthesis.supportResistanceAnalysis.isBlockingDownside &&
+                    finalWeightedSynthesis.bearishScore >= finalWeightedSynthesis.bullishScore) -> SignalDirection.WAIT
             // If AI & Weighted Engine point in directly opposite directional ways, hold WAIT for safety
             aiConnected &&
                 aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
                 finalWeightedSynthesis.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
                 aiOutput.direction != finalWeightedSynthesis.direction -> SignalDirection.WAIT
-            // If weighted engine hit decisive directional score >= 65 with confirmation, honor it even if AI stayed cautious
+            // Honor weighted engine directional decision once all quality checks & thresholds pass
             finalWeightedSynthesis.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) ->
                 finalWeightedSynthesis.direction
-            // Otherwise honor AI directional bias only if weighted engine has >= 18pt directional edge (>= 55 score)
+            // Otherwise honor AI directional bias only if effective score reaches >= 60 with clear margin and S/R clearance
             aiConnected && aiOutput.direction == SignalDirection.BUY_UP &&
-                finalWeightedSynthesis.bullishScore >= 55 &&
-                finalWeightedSynthesis.bullishScore > finalWeightedSynthesis.bearishScore + 12 -> SignalDirection.BUY_UP
+                !finalWeightedSynthesis.supportResistanceAnalysis.isBlockingUpside &&
+                (finalWeightedSynthesis.bullishScore - finalWeightedSynthesis.missingIndicatorPenalty) >= 60 &&
+                finalWeightedSynthesis.bullishScore > finalWeightedSynthesis.bearishScore + 15 -> SignalDirection.BUY_UP
             aiConnected && aiOutput.direction == SignalDirection.SELL_DOWN &&
-                finalWeightedSynthesis.bearishScore >= 55 &&
-                finalWeightedSynthesis.bearishScore > finalWeightedSynthesis.bullishScore + 12 -> SignalDirection.SELL_DOWN
+                !finalWeightedSynthesis.supportResistanceAnalysis.isBlockingDownside &&
+                (finalWeightedSynthesis.bearishScore - finalWeightedSynthesis.missingIndicatorPenalty) >= 60 &&
+                finalWeightedSynthesis.bearishScore > finalWeightedSynthesis.bullishScore + 15 -> SignalDirection.SELL_DOWN
             else -> SignalDirection.WAIT
         }
 
@@ -284,7 +294,17 @@ class TradingSignalEngine(
             SignalDirection.NO_TRADE -> "NO TRADE"
         }
 
-        val srSummary = buildString {
+        val shortDecisionText = when {
+            safeDirection == SignalDirection.WAIT &&
+                aiConnected &&
+                aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
+                finalWeightedSynthesis.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
+                aiOutput.direction != finalWeightedSynthesis.direction ->
+                "Held at WAIT: Gemini Vision (${aiOutput.direction.actionTitle}) and OHLC weighted engine (${finalWeightedSynthesis.direction.actionTitle}) disagreed."
+            else -> finalWeightedSynthesis.shortDecisionReason
+        }
+
+        val srLevelsText = buildString {
             if (priceActionSnapshot.supportLevels.isNotEmpty()) {
                 append("S: ${priceActionSnapshot.supportLevels.joinToString("/") { String.format("%.4f", it) }}")
             }
@@ -292,7 +312,11 @@ class TradingSignalEngine(
                 if (isNotEmpty()) append(" • ")
                 append("R: ${priceActionSnapshot.resistanceLevels.joinToString("/") { String.format("%.4f", it) }}")
             }
-            if (isEmpty()) append("Unavailable")
+        }
+        val srSummary = if (srLevelsText.isNotEmpty()) {
+            "$srLevelsText (${finalWeightedSynthesis.supportResistanceAnalysis.summary})"
+        } else {
+            finalWeightedSynthesis.supportResistanceAnalysis.summary
         }
 
         val qualityTier = when {
@@ -341,7 +365,7 @@ class TradingSignalEngine(
             ocrStatus = if (ocrSucceeded) "SUCCESS (${ocr.rawLinesCount} lines)" else if (ocr.rawLinesCount > 0) "PARTIAL (${ocr.ocrError})" else "FAILED",
             assetDetectionStatus = if (!needsAssetVerify) "SUCCESS ($resolvedAsset)" else "FAILED",
             timeframeDetectionStatus = if (timeframeFound) "SUCCESS ($resolvedTimeframeLabel)" else "FAILED",
-            expiryDetectionStatus = if (!resolvedExpiryLabel.contains("UNKNOWN", ignoreCase = true)) "SUCCESS ($resolvedExpiryLabel)" else "FAILED",
+            expiryDetectionStatus = if (expiryFound) "SUCCESS ($resolvedExpiryLabel)" else "FAILED",
             detectedCandlesCount = detectedCount,
             recognizedCandlesCount = recognizedCount,
             ohlcDataStatus = if (recognizedCount >= 15) "AVAILABLE ($recognizedCount candles)" else "INSUFFICIENT ($recognizedCount candles)",
@@ -365,14 +389,24 @@ class TradingSignalEngine(
             assetNeedsVerification = needsAssetVerify,
             assetDetectionSource = assetSource,
             detectedTimeframeLabel = resolvedTimeframeLabel,
+            timeframeNeedsVerification = !timeframeFound,
             timeframe = resolvedTimeframe,
             detectedExpiryLabel = resolvedExpiryLabel,
+            expiryNeedsVerification = !expiryFound,
             direction = safeDirection,
             signalStrengthLabel = finalStrengthLabel,
             signalScore = finalWeightedSynthesis.signalScore,
             bullishScore = finalWeightedSynthesis.bullishScore,
             bearishScore = finalWeightedSynthesis.bearishScore,
+            neutralConflictScore = finalWeightedSynthesis.neutralConflictScore,
+            missingIndicatorPenalty = finalWeightedSynthesis.missingIndicatorPenalty,
+            missingIndicatorNote = finalWeightedSynthesis.missingIndicatorNote,
+            supportResistanceRisk = finalWeightedSynthesis.supportResistanceRisk,
+            shortDecisionReason = shortDecisionText,
             scoreBreakdown = finalWeightedSynthesis.scoreBreakdown,
+            supportResistanceAnalysis = finalWeightedSynthesis.supportResistanceAnalysis,
+            volatilityAnalysis = finalWeightedSynthesis.volatilityAnalysis,
+            qualityChecks = finalWeightedSynthesis.qualityChecks,
             mainReasons = finalWeightedSynthesis.mainReasons,
             indicatorAgreementSummary = finalWeightedSynthesis.indicatorAgreementSummary,
             timestampMillis = System.currentTimeMillis(),
@@ -386,7 +420,7 @@ class TradingSignalEngine(
             supportResistanceSummary = srSummary,
             candlestickPattern = patternSummary,
             momentumSummary = technicalSnapshot.momentumSummary.takeIf { !it.startsWith("Insufficient") } ?: aiOutput.momentumSummary,
-            volatilitySummary = technicalSnapshot.volatilitySummary.takeIf { !it.startsWith("Insufficient") } ?: aiOutput.volatilitySummary,
+            volatilitySummary = finalWeightedSynthesis.volatilityAnalysis.label,
             higherTimeframeSummary = higherTfSummary,
             timeframeAgreement = multiTimeframes,
             technicalSnapshot = technicalSnapshot,
@@ -397,10 +431,13 @@ class TradingSignalEngine(
                     append(" Vision AI: ${aiOutput.explanation}")
                 }
                 if (needsAssetVerify) {
-                    append(" Asset pair could not be confirmed from screen—please verify chart header.")
+                    append(" Asset pair unreadable—manual header check requested.")
                 }
                 if (!timeframeFound) {
-                    append(" Chart timeframe could not be read—please verify timeframe selector.")
+                    append(" Chart timeframe unreadable—manual interval check requested.")
+                }
+                if (!expiryFound) {
+                    append(" Trade expiry unreadable—manual order-panel check requested.")
                 }
                 if (recognizedCount < 6) {
                     append(" NO TRADE: Fewer than 6 candles recognized inside chart boundaries.")

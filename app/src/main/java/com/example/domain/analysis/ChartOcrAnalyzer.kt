@@ -59,8 +59,8 @@ open class ChartOcrAnalyzer {
             upscaleAndContrast = true
         ) { err -> if (capturedError == null) capturedError = err }
 
-        // Region 2: Bottom chart/trade strip (Timeframe switcher on PocketOption/TradingView + Trade Expiry)
-        val bottomTop = (h * 0.68f).toInt().coerceIn(0, h - 1)
+        // Region 2: Bottom chart/trade strip (Timeframe switcher + Trade Expiry / Buy-Sell panel)
+        val bottomTop = (h * 0.64f).toInt().coerceIn(0, h - 1)
         val bottomLines = runOcrOnCrop(
             source = bitmap,
             left = 0,
@@ -70,13 +70,14 @@ open class ChartOcrAnalyzer {
             upscaleAndContrast = true
         ) { err -> if (capturedError == null) capturedError = err }
 
-        // Region 2b: Focused bottom-left corner chip strip (e.g. "M1", "1m", "5m" selector icons on mobile charts)
+        // Region 2b: Mid-to-bottom left toolbar strip (catches portrait M1/1m/5m selector chips below chart)
+        val bottomLeftTop = (h * 0.46f).toInt().coerceIn(0, h - 1)
         val bottomLeftLines = runOcrOnCrop(
             source = bitmap,
             left = 0,
-            top = (h * 0.62f).toInt().coerceIn(0, h - 1),
-            cropW = (w * 0.45f).toInt().coerceIn(16, w),
-            cropH = (h * 0.34f).toInt().coerceIn(16, h),
+            top = bottomLeftTop,
+            cropW = (w * 0.52f).toInt().coerceIn(16, w),
+            cropH = (h * 0.48f).toInt().coerceIn(16, h - bottomLeftTop),
             upscaleAndContrast = true
         ) { err -> if (capturedError == null) capturedError = err }
 
@@ -274,12 +275,18 @@ open class ChartOcrAnalyzer {
                 }
             }
         }
+        // Fallback specifically within order-panel lines: broker expiry pickers (e.g. 00:01:00, 00:05:00, 00:00:30) beside a clock icon
+        val durationRegex = Regex("""\b0[01]:(?:00|01|02|03|05|10|15|30):(?:00|15|30|45)\b""")
+        for (line in orderPanelLines) {
+            durationRegex.find(line)?.let { return it.value }
+        }
         return null
     }
 
     private fun isExpiryKeywordLine(upper: String): Boolean =
         "EXP" in upper ||
             "DURATION" in upper ||
+            "CLOSING" in upper ||
             "TRADE TIME" in upper ||
             Regex("""\bTIME\b""").containsMatchIn(upper) && "TIMEFRAME" !in upper
 
@@ -361,19 +368,19 @@ open class ChartOcrAnalyzer {
             .replace("|", " ")
             .trim()
 
-        // Match exact UI timeframe tokens (including dropdown suffixes like "1mv" or "m1>" or spaced "1 m")
+        // Match exact UI timeframe tokens (including dropdown suffixes like "1mv", "m1>", "01m", spaced "1 m")
         return when {
             Regex("""(?:^|[\s:/\[|(])(15\s*s|s\s*15|15\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.S15 to "15s"
             Regex("""(?:^|[\s:/\[|(])(30\s*s|s\s*30|30\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.S30 to "30s"
-            Regex("""(?:^|[\s:/\[|(])(1\s*m|m\s*1|1\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(0?1\s*m|m\s*0?1|1\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.M1 to "1m"
-            Regex("""(?:^|[\s:/\[|(])(5\s*m|m\s*5|5\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(0?5\s*m|m\s*0?5|5\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.M5 to "5m"
             Regex("""(?:^|[\s:/\[|(])(15\s*m|m\s*15|15\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.M15 to "15m"
-            Regex("""(?:^|[\s:/\[|(])(1\s*h|h\s*1|1\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(0?1\s*h|h\s*0?1|1\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
                 ChartTimeframe.H1 to "1h"
             else -> null
         }

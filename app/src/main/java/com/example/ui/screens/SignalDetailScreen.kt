@@ -145,14 +145,58 @@ fun SignalDetailScreen(
                 }
 
                 if (signal.scoreBreakdown.isNotEmpty()) {
-                    DetailSectionCard("Weighted Signal Score (${signal.signalScore}/100 • Heuristic)") {
-                        DetailLine("Bullish / Bearish Score", "Bull ${signal.bullishScore} vs Bear ${signal.bearishScore}")
+                    DetailSectionCard("Transparent Score Breakdown (${signal.signalScore}/100 • Heuristic)") {
+                        DetailLine("Bullish Score", "${signal.bullishScore}/100")
+                        DetailLine("Bearish Score", "${signal.bearishScore}/100")
+                        DetailLine("Neutral / Conflicting", "${signal.neutralConflictScore}/100")
+                        DetailLine(
+                            "Missing Indicator Penalty",
+                            if (signal.missingIndicatorPenalty > 0) "-${signal.missingIndicatorPenalty} (${signal.missingIndicatorNote})" else "0 (None)"
+                        )
+                        DetailLine("S/R Risk", signal.supportResistanceRisk)
+                        DetailLine("Volatility Analysis", signal.volatilityAnalysis.label)
+                        if (signal.shortDecisionReason.isNotBlank()) {
+                            HorizontalDivider(color = GlassBorder)
+                            Text(signal.shortDecisionReason, style = MaterialTheme.typography.bodyMedium, color = sigColor)
+                        }
+                        HorizontalDivider(color = GlassBorder)
                         signal.scoreBreakdown.forEach { comp ->
                             DetailLine(
                                 "${comp.category} (${comp.maxPoints}pt)",
-                                "Bull +${comp.bullishPoints} / Bear +${comp.bearishPoints} (${comp.detail})"
+                                "Bull +${comp.bullishPoints} / Bear +${comp.bearishPoints} / Neut +${comp.neutralPoints} (${comp.detail})"
                             )
                         }
+                    }
+                }
+
+                if (signal.qualityChecks.isNotEmpty()) {
+                    val passCount = signal.qualityChecks.count { it.passed }
+                    DetailSectionCard("Signal Quality Gate ($passCount/${signal.qualityChecks.size} Passed)") {
+                        signal.qualityChecks.forEach { check ->
+                            DiagnosticStatusRow(
+                                label = check.name.uppercase(),
+                                statusValue = if (check.passed) "PASS • ${check.status}" else "HOLD • ${check.status}"
+                            )
+                        }
+                    }
+                }
+
+                if (signal.supportResistanceAnalysis.riskLevel != "Unavailable") {
+                    val sr = signal.supportResistanceAnalysis
+                    DetailSectionCard("Support & Resistance (ATR-Normalized)") {
+                        DetailLine(
+                            "Distance to Resistance",
+                            sr.distanceToResistanceAtr?.let { "${String.format("%.2fx", it)} ATR (${String.format("%.5f", sr.distanceToResistance ?: 0.0)})" }
+                                ?: "Clear above price"
+                        )
+                        DetailLine(
+                            "Distance to Support",
+                            sr.distanceToSupportAtr?.let { "${String.format("%.2fx", it)} ATR (${String.format("%.5f", sr.distanceToSupport ?: 0.0)})" }
+                                ?: "Clear below price"
+                        )
+                        DetailLine("Recent Rejection", sr.recentRejection)
+                        DetailLine("Breakout / Retest", "${sr.breakoutStatus}${if (sr.retestConfirmed) " (Retest Confirmed)" else ""}")
+                        DetailLine("Risk Assessment", sr.riskLevel)
                     }
                 }
 

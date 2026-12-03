@@ -698,7 +698,7 @@ fun FloatingSignalResultCard(
                 )
             }
 
-            // Read-only automatically detected chart identity
+            // Read-only automatically detected chart identity + manual verification request when unreadable
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = GlassSurfaceElevated,
@@ -711,14 +711,20 @@ fun FloatingSignalResultCard(
                     SignalMetricRow("Detected Asset", result.assetName)
                     SignalMetricRow("Chart Timeframe", result.detectedTimeframeLabel)
                     SignalMetricRow("Trade Expiry", result.detectedExpiryLabel)
-                    if (result.assetNeedsVerification) {
+                    val missingMeta = listOfNotNull(
+                        if (result.assetNeedsVerification) "asset pair" else null,
+                        if (result.timeframeNeedsVerification || result.detectedTimeframeLabel.contains("UNKNOWN", true)) "chart timeframe" else null,
+                        if (result.expiryNeedsVerification || result.detectedExpiryLabel.contains("UNKNOWN", true)) "trade expiry" else null
+                    )
+                    if (missingMeta.isNotEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 2.dp)
                         ) {
-                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = SignalWaitAmber, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.WarningAmber, contentDescription = "Manual verification required", tint = SignalWaitAmber, modifier = Modifier.size(14.dp))
                             Text(
-                                text = "Verify asset pair in chart header",
+                                text = "Verify ${missingMeta.joinToString(", ")} on chart UI",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SignalWaitAmber,
                                 fontSize = 10.sp
@@ -736,7 +742,27 @@ fun FloatingSignalResultCard(
                 signalColor = signalColor
             )
 
-            // Key Summary Metrics & Reasons
+            // Final Decision Explanation directly beneath the Hero Signal Card
+            val decisionNote = result.shortDecisionReason.ifBlank { result.explanation }
+            if (decisionNote.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = signalColor.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, signalColor.copy(alpha = 0.40f))
+                ) {
+                    Text(
+                        text = decisionNote,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    )
+                }
+            }
+
+            // Transparent Weighted Score & Quality Check Summary
+            val passedChecks = result.qualityChecks.count { it.passed }
+            val totalChecks = result.qualityChecks.size
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = GlassSurfaceElevated.copy(alpha = 0.78f),
@@ -751,13 +777,27 @@ fun FloatingSignalResultCard(
                         "${result.signalScore}/100 (Heuristic Confluence)"
                     )
                     SignalMetricRow(
+                        "Score Split",
+                        "Bull ${result.bullishScore} • Bear ${result.bearishScore} • Neutral ${result.neutralConflictScore}"
+                    )
+                    SignalMetricRow(
+                        "Missing Penalty",
+                        if (result.missingIndicatorPenalty > 0) "-${result.missingIndicatorPenalty} (${result.missingIndicatorNote})" else "0 (None)"
+                    )
+                    SignalMetricRow(
+                        "S/R Risk",
+                        result.supportResistanceRisk.takeIf { it != "Unavailable" } ?: result.supportResistanceSummary
+                    )
+                    SignalMetricRow(
                         "Data Quality",
                         "${result.candleQualityTier.label} ($recCount unique candles)"
                     )
-                    SignalMetricRow(
-                        "Indicator Agreement",
-                        result.indicatorAgreementSummary.ifBlank { "${result.marketTrend} • ${result.emaSummary}" }
-                    )
+                    if (totalChecks > 0) {
+                        SignalMetricRow(
+                            "Quality Checks",
+                            "$passedChecks/$totalChecks verified"
+                        )
+                    }
                     if (result.mainReasons.isNotEmpty()) {
                         SignalMetricRow(
                             "Main Reasons",
@@ -880,14 +920,14 @@ private fun HeroSignalDisplayBanner(
         SignalDirection.BUY_UP -> Icons.Default.ArrowUpward
         SignalDirection.SELL_DOWN -> Icons.Default.ArrowDownward
         SignalDirection.WAIT -> Icons.Default.HourglassTop
-        SignalDirection.NO_TRADE -> Icons.Default.Block
+        SignalDirection.NO_TRADE -> Icons.Default.WarningAmber
     }
 
     val heroSubLabel = when (direction) {
-        SignalDirection.BUY_UP -> "BULLISH DIRECTIONAL CONFLUENCE • $signalScore/100"
-        SignalDirection.SELL_DOWN -> "BEARISH DIRECTIONAL CONFLUENCE • $signalScore/100"
-        SignalDirection.WAIT -> "CONFLICTING OR LOW EVIDENCE • HOLD"
-        SignalDirection.NO_TRADE -> "UNSAFE OR INSUFFICIENT CHART DATA"
+        SignalDirection.BUY_UP -> "BULLISH INDICATOR CONFLUENCE • $signalScore/100"
+        SignalDirection.SELL_DOWN -> "BEARISH INDICATOR CONFLUENCE • $signalScore/100"
+        SignalDirection.WAIT -> "QUALITY CHECK / CONFLICT • WAIT"
+        SignalDirection.NO_TRADE -> "CRITICAL DATA MISSING • DO NOT TRADE"
     }
 
     Surface(
@@ -904,15 +944,15 @@ private fun HeroSignalDisplayBanner(
                 .height(112.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Neon radial aura + directional light particles
+            // Neon radial aura + animated particles (green rising, red falling, amber shimmer)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            signalColor.copy(alpha = 0.28f * glowAlpha),
-                            signalColor.copy(alpha = 0.08f * glowAlpha),
+                            signalColor.copy(alpha = 0.30f * glowAlpha),
+                            signalColor.copy(alpha = 0.10f * glowAlpha),
                             Color.Transparent
                         ),
                         center = Offset(w * 0.5f, h * 0.5f),
@@ -920,11 +960,16 @@ private fun HeroSignalDisplayBanner(
                     )
                 )
 
-                if (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN) {
+                if (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN || direction == SignalDirection.WAIT) {
                     val isUp = direction == SignalDirection.BUY_UP
+                    val isWait = direction == SignalDirection.WAIT
                     particleSeeds.forEachIndexed { idx, xRatio ->
                         val localPhase = (particlePhase + idx * 0.13f) % 1f
-                        val py = if (isUp) h * (1f - localPhase) else h * localPhase
+                        val py = when {
+                            isWait -> h * 0.5f + sin(localPhase * 6.28f + idx) * (h * 0.28f)
+                            isUp -> h * (1f - localPhase)
+                            else -> h * localPhase
+                        }
                         val px = w * xRatio + sin(localPhase * 6.28f + idx) * 8.dp.toPx()
                         val alpha = (1f - kotlin.math.abs(localPhase - 0.5f) * 2f).coerceIn(0.15f, 0.95f)
                         drawCircle(
