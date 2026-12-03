@@ -22,6 +22,7 @@ class AutoTradeAndDetectionTest {
     fun `ocr parses slash and compact currency pairs without guessing`() {
         assertEquals("USD/JPY", ocr.parseAssetPair("USD/JPY 1m"))
         assertEquals("USD/INR (OTC)", ocr.parseAssetPair("USD/INR (OTC) 84%"))
+        assertEquals("USD/PKR (OTC)", ocr.parseAssetPair("USD PKR OTC 92%"))
         assertEquals("EUR/USD", ocr.parseAssetPair("EURUSD M5"))
         assertNull(ocr.parseAssetPair("RANDOM HEADER TEXT"))
     }
@@ -30,8 +31,21 @@ class AutoTradeAndDetectionTest {
     fun `ocr separates chart timeframe from expiry duration`() {
         val tf = ocr.parseTimeframe("Chart: 5m")
         assertEquals(ChartTimeframe.M5, tf?.first)
+        assertEquals(ChartTimeframe.M1, ocr.parseTimeframe("1mv")?.first)
         assertEquals("1m", ocr.parseExpiryFromLine("Expiry: 1m"))
         assertEquals("00:45", ocr.parseExpiryFromLine("Duration 00:45"))
+
+        val (_, extractedTf) = ocr.extractTimeframeFromLines(
+            headerLines = listOf("Time", "00:05:00", "EUR/USD"),
+            bottomLines = listOf("Timeframe", "1m"),
+            otherLines = emptyList()
+        )
+        val extractedExpiry = ocr.extractExpiryFromLines(
+            orderPanelLines = listOf("Time", "00:05:00"),
+            fallbackLines = listOf("Timeframe", "1m")
+        )
+        assertEquals("1m", extractedTf)
+        assertEquals("00:05:00", extractedExpiry)
     }
 
     @Test

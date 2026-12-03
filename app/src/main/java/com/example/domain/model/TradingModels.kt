@@ -85,6 +85,13 @@ data class DetectedCandle(
 )
 
 @Serializable
+enum class CandleDataQuality(val label: String) {
+    GOOD("GOOD"),
+    PARTIAL("PARTIAL"),
+    INSUFFICIENT("INSUFFICIENT")
+}
+
+@Serializable
 data class TechnicalSnapshot(
     val candleCount: Int,
     val ema9: Double? = null,
@@ -92,6 +99,10 @@ data class TechnicalSnapshot(
     val ema50: Double? = null,
     val ema200: Double? = null,
     val emaStatus: String = "Unavailable",
+    val ema9Status: String = "Unavailable",
+    val ema20Status: String = "Unavailable",
+    val ema50Status: String = "Unavailable",
+    val ema200Status: String = "Unavailable",
     val rsi14: Double? = null,
     val rsiStatus: String = "Unavailable",
     val macdLine: Double? = null,
@@ -136,6 +147,23 @@ data class CountdownInfo(
     val rawLabel: String? = null,
     val secondsRemaining: Int? = null,
     val isFinalTwoSecondsWindow: Boolean = false
+)
+
+@Serializable
+data class DiagnosticPipelineStatus(
+    val screenCaptureStatus: String = "SUCCESS",
+    val ocrStatus: String = "FAILED",
+    val assetDetectionStatus: String = "FAILED",
+    val timeframeDetectionStatus: String = "FAILED",
+    val expiryDetectionStatus: String = "FAILED",
+    val detectedCandlesCount: Int = 0,
+    val recognizedCandlesCount: Int = 0,
+    val ohlcDataStatus: String = "INSUFFICIENT",
+    val firebaseStatus: String = "NOT REQUIRED",
+    val firebaseDetail: String = "",
+    val aiModelStatus: String = "FAILED",
+    val analysisStatus: String = "INCOMPLETE",
+    val externalHistoricalDataStatus: String = "Not Connected (Screenshot-Only Mode)"
 )
 
 @Serializable
@@ -188,6 +216,11 @@ data class TradingSignalResult(
     val priceAction: PriceActionSnapshot,
     val explanation: String,
     val dataQuality: String,
+    val detectedCandleCount: Int = 0,
+    val recognizedCandleCount: Int = 0,
+    val candleQualityTier: CandleDataQuality = CandleDataQuality.INSUFFICIENT,
+    val dataSourceMode: String = "Screenshot-Only Analysis",
+    val diagnosticStatus: DiagnosticPipelineStatus = DiagnosticPipelineStatus(),
     val historicalConfidencePercent: Int? = null,
     val historicalSampleCount: Int = 0,
     val modelUsed: String,

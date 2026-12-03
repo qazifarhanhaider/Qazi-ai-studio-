@@ -87,6 +87,20 @@ jobs:
           fi
           echo "Temporary debug keystore verified at ./debug.keystore."
 
+      - name: Configure optional Firebase config from repository or secret
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -f "app/google-services.json" ]; then
+            echo "Verified app/google-services.json present in repository."
+          elif [ -n "${GOOGLE_SERVICES_JSON_B64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_B64 secret."
+          else
+            echo "::warning::app/google-services.json not found in repository or GOOGLE_SERVICES_JSON_B64 secret. APK will run in local-independent CV/OCR/OHLC mode without cloud Firebase."
+          fi
+
       - name: Build debug APK
         id: build_apk
         run: gradle :app:assembleDebug --stacktrace --no-daemon

@@ -169,23 +169,45 @@ object TechnicalAnalysisEngine {
         val ema50 = computeEma(closes, 50)
         val ema200 = computeEma(closes, 200)
 
+        val ema9Status = if (ema9 != null) {
+            "Available — ${candles.size} candles (${String.format("%.4f", ema9)})"
+        } else {
+            "Insufficient — ${candles.size} candles available (needs 9)"
+        }
+        val ema20Status = if (ema20 != null) {
+            "Available — ${candles.size} candles (${String.format("%.4f", ema20)})"
+        } else {
+            "Insufficient — ${candles.size} candles available (needs 20)"
+        }
+        val ema50Status = if (ema50 != null) {
+            "Available — ${candles.size} candles (${String.format("%.4f", ema50)})"
+        } else {
+            "Insufficient — ${candles.size} candles available (needs 50)"
+        }
+        val ema200Status = if (ema200 != null) {
+            "Available — ${candles.size} candles (${String.format("%.4f", ema200)})"
+        } else {
+            "Insufficient historical data (${candles.size}/200 candles)"
+        }
+
         val emaStatus = when {
             ema9 != null && ema20 != null && ema50 != null && ema200 != null -> when {
-                ema9 > ema20 && ema20 > ema50 && ema50 > ema200 -> "Bullish (EMA 9>20>50>200)"
-                ema9 < ema20 && ema20 < ema50 && ema50 < ema200 -> "Bearish (EMA 9<20<50<200)"
-                else -> "Mixed (9/20/50/200)"
+                ema9 > ema20 && ema20 > ema50 && ema50 > ema200 -> "Bullish (EMA 9>20>50>200 • ${candles.size}c)"
+                ema9 < ema20 && ema20 < ema50 && ema50 < ema200 -> "Bearish (EMA 9<20<50<200 • ${candles.size}c)"
+                else -> "Mixed (9/20/50/200 • ${candles.size}c)"
             }
             ema9 != null && ema20 != null && ema50 != null -> when {
-                ema9 > ema20 && ema20 > ema50 -> "Bullish (EMA 9>20>50; 200 <200c)"
-                ema9 < ema20 && ema20 < ema50 -> "Bearish (EMA 9<20<50; 200 <200c)"
-                else -> "Mixed (9/20/50; 200 <200c)"
+                ema9 > ema20 && ema20 > ema50 -> "Bullish (EMA 9>20>50 • ${candles.size}c)"
+                ema9 < ema20 && ema20 < ema50 -> "Bearish (EMA 9<20<50 • ${candles.size}c)"
+                else -> "Mixed (9/20/50 • ${candles.size}c)"
             }
             ema9 != null && ema20 != null -> when {
-                ema9 > ema20 -> "Bullish (EMA 9>20; 50/200 <50c)"
-                ema9 < ema20 -> "Bearish (EMA 9<20; 50/200 <50c)"
-                else -> "Neutral (EMA 9=20)"
+                ema9 > ema20 -> "Bullish (EMA 9>20 • ${candles.size}c)"
+                ema9 < ema20 -> "Bearish (EMA 9<20 • ${candles.size}c)"
+                else -> "Neutral (EMA 9=20 • ${candles.size}c)"
             }
-            else -> "Unavailable (<9 candles)"
+            ema9 != null -> "Partial (EMA 9 only • ${candles.size}c)"
+            else -> "Insufficient — ${candles.size} candles available (needs >=9)"
         }
 
         val maCrossover = run {
@@ -200,7 +222,7 @@ object TechnicalAnalysisEngine {
                     else -> "No recent crossover"
                 }
             } else {
-                "Unavailable (<22 candles)"
+                "Insufficient — ${candles.size} candles available (needs 22)"
             }
         }
 
@@ -211,30 +233,38 @@ object TechnicalAnalysisEngine {
                 rsi <= 30.0 -> "Oversold"
                 else -> "Neutral"
             }
-            "Verified (${String.format("%.1f", rsi)} • $zone)"
+            "Available — ${candles.size} candles (${String.format("%.1f", rsi)} • $zone)"
         } else {
-            "Unavailable (needs >=15 candles, found ${candles.size})"
+            "Insufficient — ${candles.size} candles available (needs 15)"
         }
 
         val macd = computeMacd(closes)
         val macdStatus = if (macd != null) {
             val dir = if (macd.third >= 0) "Bullish Hist" else "Bearish Hist"
-            "Verified ($dir)"
+            "Available — ${candles.size} candles ($dir)"
         } else {
-            "Unavailable (needs >=35 candles, found ${candles.size})"
+            "Insufficient — ${candles.size} candles available (needs 35)"
         }
 
         val bb = computeBollingerBands(closes)
-        val bbStatus = if (bb != null) "Verified (20,2)" else "Unavailable (needs >=20 candles)"
+        val bbStatus = if (bb != null) {
+            "Available — ${candles.size} candles (20,2)"
+        } else {
+            "Insufficient — ${candles.size} candles available (needs 20)"
+        }
 
         val atr = computeAtr14(candles)
-        val atrStatus = if (atr != null) "Verified" else "Unavailable (needs >=15 candles)"
+        val atrStatus = if (atr != null) {
+            "Available — ${candles.size} candles (${String.format("%.4f", atr)})"
+        } else {
+            "Insufficient — ${candles.size} candles available (needs 15)"
+        }
 
         val stoch = computeStochRsi(closes)
         val stochStatus = if (stoch != null) {
-            "Verified (K=${String.format("%.0f", stoch.first)})"
+            "Available — ${candles.size} candles (K=${String.format("%.0f", stoch.first)})"
         } else {
-            "Unavailable (needs >=31 candles)"
+            "Insufficient — ${candles.size} candles available (needs 31)"
         }
 
         val (structure, reversal) = analyzeSwingStructure(candles)
@@ -244,12 +274,12 @@ object TechnicalAnalysisEngine {
             val avgImpulse = recent.average()
             val avgRange = candles.takeLast(8).map { it.high - it.low }.average().coerceAtLeast(1e-6)
             when {
-                avgImpulse > avgRange * 0.28 -> "Bullish Momentum"
-                avgImpulse < -avgRange * 0.28 -> "Bearish Momentum"
-                else -> "Balanced / Slowing"
+                avgImpulse > avgRange * 0.28 -> "Bullish Momentum (${candles.size}c)"
+                avgImpulse < -avgRange * 0.28 -> "Bearish Momentum (${candles.size}c)"
+                else -> "Balanced / Slowing (${candles.size}c)"
             }
         } else {
-            "Unavailable (<8 candles)"
+            "Insufficient — ${candles.size} candles available (needs 8)"
         }
 
         val volatilitySummary = if (atr != null && candles.size >= 15) {
@@ -257,12 +287,12 @@ object TechnicalAnalysisEngine {
             val ratio = latestRange / atr.coerceAtLeast(1e-6)
             when {
                 ratio >= 1.75 -> "Sudden Price Movement (${String.format("%.1fx", ratio)} ATR)"
-                ratio >= 1.2 -> "High Volatility"
-                ratio <= 0.65 -> "Low Volatility"
-                else -> "Moderate Volatility"
+                ratio >= 1.2 -> "High Volatility (${String.format("%.1fx", ratio)} ATR)"
+                ratio <= 0.65 -> "Low Volatility (${String.format("%.1fx", ratio)} ATR)"
+                else -> "Moderate Volatility (${String.format("%.1fx", ratio)} ATR)"
             }
         } else {
-            "Unavailable (needs >=15 candles)"
+            "Insufficient — ${candles.size} candles available (needs 15)"
         }
 
         return TechnicalSnapshot(
@@ -272,6 +302,10 @@ object TechnicalAnalysisEngine {
             ema50 = ema50,
             ema200 = ema200,
             emaStatus = emaStatus,
+            ema9Status = ema9Status,
+            ema20Status = ema20Status,
+            ema50Status = ema50Status,
+            ema200Status = ema200Status,
             rsi14 = rsi,
             rsiStatus = rsiStatus,
             macdLine = macd?.first,
@@ -483,17 +517,20 @@ object TechnicalAnalysisEngine {
         priceAction: PriceActionSnapshot,
         detectedPattern: CandlePattern,
         multiTimeframes: List<TimeframeReading>,
-        countdownIsFinalTwoSeconds: Boolean
+        countdownIsFinalTwoSeconds: Boolean,
+        assetVerified: Boolean = true,
+        timeframeVerified: Boolean = true,
+        isDataStale: Boolean = false
     ): LocalSignalSynthesis {
-        if (candles.size < 3) {
+        if (candles.size < 6) {
             return LocalSignalSynthesis(
                 direction = SignalDirection.NO_TRADE,
                 marketDirection = "Unavailable",
-                marketCondition = "Insufficient Data (<3 candles)",
-                candlestickPattern = CandlePattern.NONE.displayName,
-                priceActionNote = "Unsupported or non-chart view (<3 candles detected)",
+                marketCondition = "Insufficient Data (${candles.size}/6 minimum candles)",
+                candlestickPattern = detectedPattern.displayName,
+                priceActionNote = "Insufficient candle history (${candles.size} recognized candles)",
                 higherTimeframeConfirmation = "Unavailable",
-                rationale = "Fewer than 3 candlestick columns were detected. Open a clear candlestick chart before trading."
+                rationale = "NO TRADE: Only ${candles.size} candlestick(s) were recognized inside the chart plot. At least 6 candles are required for structure and 15+ for RSI/ATR."
             )
         }
 
@@ -516,11 +553,7 @@ object TechnicalAnalysisEngine {
             }
         }
         if (e20 != null && e50 != null) {
-            if (e20 > e50) {
-                bullScore += 1
-            } else if (e20 < e50) {
-                bearScore += 1
-            }
+            if (e20 > e50) bullScore += 1 else if (e20 < e50) bearScore += 1
         }
         if (e50 != null && e200 != null) {
             if (e50 > e200) bullScore += 1 else if (e50 < e200) bearScore += 1
@@ -531,14 +564,13 @@ object TechnicalAnalysisEngine {
             when {
                 rsi in 52.0..69.0 -> {
                     bullScore += 1
-                    reasons.add("RSI ${String.format("%.1f", rsi)} bullish zone")
+                    reasons.add("RSI ${String.format("%.1f", rsi)} bullish")
                 }
                 rsi in 31.0..48.0 -> {
                     bearScore += 1
-                    reasons.add("RSI ${String.format("%.1f", rsi)} bearish zone")
+                    reasons.add("RSI ${String.format("%.1f", rsi)} bearish")
                 }
                 rsi >= 75.0 -> {
-                    // Overbought caution against chasing BUY
                     bullScore -= 1
                     reasons.add("RSI ${String.format("%.1f", rsi)} overbought")
                 }
@@ -553,10 +585,10 @@ object TechnicalAnalysisEngine {
         technical.macdHistogram?.let { hist ->
             if (hist > 0) {
                 bullScore += 1
-                reasons.add("MACD hist bullish")
+                reasons.add("MACD bullish")
             } else if (hist < 0) {
                 bearScore += 1
-                reasons.add("MACD hist bearish")
+                reasons.add("MACD bearish")
             }
         }
 
@@ -570,16 +602,20 @@ object TechnicalAnalysisEngine {
                 bearScore += 2
                 reasons.add(detectedPattern.displayName)
             }
-            CandlePattern.DOJI -> {
-                reasons.add("Doji indecision")
-            }
+            CandlePattern.DOJI -> reasons.add("Doji indecision")
             else -> Unit
         }
 
-        // 5. Momentum & Swing Structure
+        // 5. Momentum, Swing Structure & Support/Resistance proximity
         when {
-            technical.momentumSummary.startsWith("Bullish") -> bullScore += 1
-            technical.momentumSummary.startsWith("Bearish") -> bearScore += 1
+            technical.momentumSummary.startsWith("Bullish") -> {
+                bullScore += 1
+                reasons.add("Bullish momentum")
+            }
+            technical.momentumSummary.startsWith("Bearish") -> {
+                bearScore += 1
+                reasons.add("Bearish momentum")
+            }
         }
         when {
             technical.structureSummary.contains("Bullish") -> bullScore += 1
@@ -614,17 +650,23 @@ object TechnicalAnalysisEngine {
             else -> "Sideways"
         }
 
+        val extremeVolatility = technical.volatilitySummary.startsWith("Sudden")
         val marketCondition = when {
-            candles.size < 12 -> "Insufficient History (${candles.size} candles)"
-            technical.volatilitySummary.startsWith("Sudden") -> "High Volatility Spike"
+            candles.size < 15 -> "Insufficient History (${candles.size} candles)"
+            extremeVolatility -> "High Volatility Spike"
             abs(bullScore - bearScore) >= 4 -> "Strong Trend"
             abs(bullScore - bearScore) >= 2 -> "Weak Trend"
             else -> "Sideways / Consolidating"
         }
 
         val netDiff = bullScore - bearScore
+        val missingCriticalMetadata = !assetVerified && !timeframeVerified
         val direction = when {
-            candles.size < 12 -> SignalDirection.WAIT
+            isDataStale -> SignalDirection.WAIT
+            missingCriticalMetadata -> SignalDirection.NO_TRADE
+            candles.size < 15 -> SignalDirection.WAIT
+            !assetVerified || !timeframeVerified -> SignalDirection.WAIT
+            extremeVolatility && abs(netDiff) < 4 -> SignalDirection.WAIT
             detectedPattern == CandlePattern.DOJI && abs(netDiff) < 4 -> SignalDirection.WAIT
             countdownIsFinalTwoSeconds && abs(netDiff) < 4 -> SignalDirection.WAIT
             netDiff >= 3 -> SignalDirection.BUY_UP
@@ -633,16 +675,23 @@ object TechnicalAnalysisEngine {
         }
 
         val rationale = buildString {
-            append("On-device OHLC engine analyzed ${candles.size} detected candles. ")
+            append("On-device OHLC engine analyzed ${candles.size} recognized candles. ")
             if (reasons.isNotEmpty()) {
                 append("Evidence: ${reasons.joinToString(", ")}. ")
             }
-            if (candles.size < 12) {
-                append("Fewer than 12 historical candles visible; signal held at WAIT.")
-            } else if (direction == SignalDirection.WAIT) {
-                append("Bullish/bearish factors are mixed (net score $netDiff); waiting for clearer confirmation.")
-            } else {
-                append("Confluence score ${if (netDiff > 0) "+$netDiff" else netDiff} favors ${direction.label}.")
+            when {
+                isDataStale ->
+                    append("Captured frame is stale; held at WAIT for a fresh scan.")
+                missingCriticalMetadata ->
+                    append("NO TRADE: Asset pair and chart timeframe could not be verified from screen.")
+                candles.size < 15 ->
+                    append("Fewer than 15 candles recognized (RSI 14 & ATR 14 unavailable); held at WAIT.")
+                !assetVerified || !timeframeVerified ->
+                    append("Directional bias looks $marketDirection, held at WAIT until asset/timeframe header is verified.")
+                direction == SignalDirection.WAIT ->
+                    append("Conflicting or weak evidence (net score $netDiff); waiting for stronger confirmation.")
+                else ->
+                    append("Confluence score ${if (netDiff > 0) "+$netDiff" else netDiff} favors ${direction.label}.")
             }
         }
 

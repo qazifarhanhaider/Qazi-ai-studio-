@@ -5,12 +5,16 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.ai.AiChartAnalysisException
 import com.example.ai.AiVisionAnalysisOutput
+import com.example.ai.FirebaseBootstrap
+import com.example.ai.FirebaseInitStatus
 import com.example.ai.GeminiChartAnalyzer
 import com.example.data.local.SignalRepository
 import com.example.domain.model.AiModelProfile
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.CandleDataQuality
 import com.example.domain.model.CandlePattern
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.DiagnosticPipelineStatus
 import com.example.domain.model.ScanStage
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
@@ -24,6 +28,8 @@ class TradingSignalEngine(
     private val ocrAnalyzer: ChartOcrAnalyzer = ChartOcrAnalyzer(),
     private val geminiAnalyzer: GeminiChartAnalyzer = GeminiChartAnalyzer(context?.applicationContext)
 ) {
+
+    private val appContext: Context? = context?.applicationContext ?: context
 
     companion object {
         private const val TAG = "TradingSignalEngine"
@@ -46,17 +52,18 @@ class TradingSignalEngine(
         onProgress(
             AnalysisProgress(
                 ScanStage.CV_CANDLES,
-                "Detected ${vision.candles.size} candles (${vision.greenCandleCount} green / ${vision.redCandleCount} red)"
+                "Detected ${vision.detectedCandlesCount} / Recognized ${vision.recognizedCandlesCount} candles (${vision.greenCandleCount} green / ${vision.redCandleCount} red)"
             )
         )
 
         onProgress(
             AnalysisProgress(
                 ScanStage.OCR_LABELS,
-                "Auto-detecting asset pair, timeframe, expiry & price axis..."
+                "Running multi-region OCR for asset pair, timeframe, expiry & price axis..."
             )
         )
-        val ocr = ocrAnalyzer.extractLabels(vision.croppedChartBitmap)
+        // Run OCR on the full raw screenshot so top headers, bottom trade panels, and right price scales are all readable!
+        val ocr = ocrAnalyzer.extractLabels(rawBitmap)
 
         val calibratedVision = if (ocr.visiblePrices.size >= 2) {
             withContext(Dispatchers.Default) {
@@ -70,10 +77,14 @@ class TradingSignalEngine(
             vision
         }
 
+        if (calibratedVision !== vision && !vision.croppedChartBitmap.isRecycled) {
+            vision.croppedChartBitmap.recycle()
+        }
+
         onProgress(
             AnalysisProgress(
                 stage = ScanStage.LOCAL_TA,
-                detail = "Computing EMAs, RSI, MACD, Bollinger, Momentum & Volatility...",
+                detail = "Computing EMAs, RSI, MACD, Bollinger, ATR, Momentum & Volatility...",
                 countdown = ocr.countdown
             )
         )
@@ -105,8 +116,12 @@ class TradingSignalEngine(
             emptyList()
         }
 
+        val frameAgeMillis = System.currentTimeMillis() - frameCapturedAtMillis
+        val isDataStale = frameAgeMillis > 35_000L
+
+        var aiConnected = false
         val aiOutput: AiVisionAnalysisOutput = try {
-            geminiAnalyzer.analyzeChart(
+            val out = geminiAnalyzer.analyzeChart(
                 chartBitmap = calibratedVision.croppedChartBitmap,
                 modelProfile = modelProfile,
                 vision = calibratedVision,
@@ -115,24 +130,29 @@ class TradingSignalEngine(
                 priceAction = priceActionSnapshot,
                 runSecondaryVerification = secondaryVerificationEnabled
             )
+            aiConnected = true
+            out
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Safe local processing fallback: never terminate scanning if Firebase/AI is unavailable.
+            // Safe local processing fallback: Firebase/AI failures never prevent local CV + OCR + OHLC analysis.
             val aiError = if (e is AiChartAnalysisException) {
                 "${e.category.label}: ${e.userMessage}"
             } else {
                 e.localizedMessage ?: "AI Vision unavailable"
             }
-            Log.e(TAG, "Gemini AI unavailable; falling back to verified local OHLC/CV pipeline -> $aiError", e)
+            Log.w(TAG, "Gemini AI unavailable; completing independent local OHLC/CV/OCR pipeline -> $aiError")
 
             onProgress(
                 AnalysisProgress(
                     stage = ScanStage.LOCAL_TA,
-                    detail = "AI unavailable (${e.localizedMessage?.take(42) ?: "fallback"}); completing local technical analysis...",
+                    detail = "Local OHLC/CV mode active (${calibratedVision.recognizedCandlesCount} candles); finalizing signal...",
                     countdown = ocr.countdown
                 )
             )
+
+            val ocrAssetFound = !(ocr.headerAssetCandidate ?: ocr.detectedAsset).isNullOrBlank()
+            val ocrTfFound = ocr.detectedTimeframe != null
 
             val local = withContext(Dispatchers.Default) {
                 TechnicalAnalysisEngine.synthesizeLocalSignal(
@@ -141,7 +161,10 @@ class TradingSignalEngine(
                     priceAction = priceActionSnapshot,
                     detectedPattern = detectedPattern,
                     multiTimeframes = preliminaryMultiTf,
-                    countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow
+                    countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow,
+                    assetVerified = ocrAssetFound,
+                    timeframeVerified = ocrTfFound,
+                    isDataStale = isDataStale
                 )
             }
 
@@ -157,16 +180,13 @@ class TradingSignalEngine(
                 volatilitySummary = technicalSnapshot.volatilitySummary,
                 priceActionNote = local.priceActionNote,
                 higherTimeframeConfirmation = local.higherTimeframeConfirmation,
-                explanation = "${local.rationale} [AI Cloud Fallback Reason: $aiError]",
-                modelUsed = "Local CV + Technical Engine",
+                explanation = "${local.rationale} [Local Analysis Mode: $aiError]",
+                modelUsed = "Local CV + OCR + Technical Engine",
                 secondaryVerificationStatus = aiError
             )
         } finally {
             if (!calibratedVision.croppedChartBitmap.isRecycled) {
                 calibratedVision.croppedChartBitmap.recycle()
-            }
-            if (vision.croppedChartBitmap !== calibratedVision.croppedChartBitmap && !vision.croppedChartBitmap.isRecycled) {
-                vision.croppedChartBitmap.recycle()
             }
         }
 
@@ -176,7 +196,7 @@ class TradingSignalEngine(
             aiAsset = aiOutput.detectedAsset
         )
 
-        // Fuse Chart Timeframe Detection (Never confuse with expiry!)
+        // Fuse Chart Timeframe Detection (Never treat expiry as chart timeframe!)
         val (resolvedTimeframe, resolvedTimeframeLabel) = resolveTimeframeDetection(
             ocrTf = ocr.detectedTimeframe,
             ocrLabel = ocr.detectedTimeframeLabel,
@@ -206,19 +226,23 @@ class TradingSignalEngine(
             onProgress(
                 AnalysisProgress(
                     stage = ScanStage.SECONDARY_VERIFY,
-                    detail = "Higher TF & verification: ${aiOutput.secondaryVerificationStatus}",
+                    detail = "Verification: ${aiOutput.secondaryVerificationStatus}",
                     countdown = ocr.countdown
                 )
             )
         }
 
-        // Check data freshness & candle closure rules
-        val frameAgeMillis = System.currentTimeMillis() - frameCapturedAtMillis
-        val isDataStale = frameAgeMillis > 35_000L
+        // Final evidence gate across CV + OCR + AI + Freshness
+        val recognizedCount = calibratedVision.recognizedCandlesCount
+        val detectedCount = calibratedVision.detectedCandlesCount
+        val timeframeFound = resolvedTimeframe != null || !resolvedTimeframeLabel.contains("UNKNOWN", ignoreCase = true)
         val safeDirection = when {
-            calibratedVision.candles.size < 3 -> SignalDirection.NO_TRADE
+            recognizedCount < 6 -> SignalDirection.NO_TRADE
+            needsAssetVerify && !timeframeFound -> SignalDirection.NO_TRADE
             isDataStale -> SignalDirection.WAIT
-            ocr.countdown.isFinalTwoSecondsWindow && (needsAssetVerify || calibratedVision.candles.size < 8) -> SignalDirection.WAIT
+            recognizedCount < 15 && aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> SignalDirection.WAIT
+            (needsAssetVerify || !timeframeFound) && aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> SignalDirection.WAIT
+            ocr.countdown.isFinalTwoSecondsWindow && (needsAssetVerify || recognizedCount < 15) -> SignalDirection.WAIT
             else -> aiOutput.direction
         }
 
@@ -233,12 +257,21 @@ class TradingSignalEngine(
             if (isEmpty()) append("Unavailable")
         }
 
-        val dataQuality = when {
-            isDataStale -> "Stale Frame (${frameAgeMillis / 1000}s old)"
-            calibratedVision.candles.size >= 35 && ocr.visiblePrices.size >= 2 && !needsAssetVerify -> "Verified (Full OHLC + OCR)"
-            calibratedVision.candles.size >= 15 -> "Partial (${calibratedVision.candles.size} candles)"
-            calibratedVision.candles.size >= 3 -> "Limited (${calibratedVision.candles.size} candles)"
-            else -> "Insufficient Chart Data"
+        val qualityTier = when {
+            recognizedCount >= 20 && !isDataStale -> CandleDataQuality.GOOD
+            recognizedCount >= 10 -> CandleDataQuality.PARTIAL
+            else -> CandleDataQuality.INSUFFICIENT
+        }
+
+        val dataQualityLabel = when (qualityTier) {
+            CandleDataQuality.GOOD ->
+                if (ocr.visiblePrices.size >= 2 && !needsAssetVerify) {
+                    "GOOD ($recognizedCount candles • OHLC + OCR)"
+                } else {
+                    "GOOD ($recognizedCount candles)"
+                }
+            CandleDataQuality.PARTIAL -> "PARTIAL ($recognizedCount candles)"
+            CandleDataQuality.INSUFFICIENT -> "INSUFFICIENT ($recognizedCount candles)"
         }
 
         val (confidencePct, sampleCount) = signalRepository.getValidatedConfidence(safeDirection)
@@ -248,6 +281,38 @@ class TradingSignalEngine(
         } else {
             aiOutput.candlestickPattern
         }
+
+        val ocrSucceeded = ocr.rawLinesCount > 0 && ocr.ocrError == null
+        val (firebaseStatus, firebaseDetail) = if (appContext != null) {
+            when (val status = FirebaseBootstrap.diagnose(appContext)) {
+                is FirebaseInitStatus.Ready ->
+                    "CONNECTED" to "Project: ${status.projectId ?: "configured"} • App Check=${if (status.appCheckConfigured) "active" else "pending"}"
+                is FirebaseInitStatus.Unavailable ->
+                    if (status.missingConfigResource) {
+                        "NOT REQUIRED" to "Local analysis independent • ${status.reason}"
+                    } else {
+                        "FAILED" to status.reason
+                    }
+            }
+        } else {
+            "NOT REQUIRED" to "Headless/test context without Android Firebase resources"
+        }
+
+        val diagnostics = DiagnosticPipelineStatus(
+            screenCaptureStatus = "SUCCESS",
+            ocrStatus = if (ocrSucceeded) "SUCCESS (${ocr.rawLinesCount} lines)" else if (ocr.rawLinesCount > 0) "PARTIAL (${ocr.ocrError})" else "FAILED",
+            assetDetectionStatus = if (!needsAssetVerify) "SUCCESS ($resolvedAsset)" else "FAILED",
+            timeframeDetectionStatus = if (timeframeFound) "SUCCESS ($resolvedTimeframeLabel)" else "FAILED",
+            expiryDetectionStatus = if (!resolvedExpiryLabel.contains("UNKNOWN", ignoreCase = true)) "SUCCESS ($resolvedExpiryLabel)" else "FAILED",
+            detectedCandlesCount = detectedCount,
+            recognizedCandlesCount = recognizedCount,
+            ohlcDataStatus = if (recognizedCount >= 15) "AVAILABLE ($recognizedCount candles)" else "INSUFFICIENT ($recognizedCount candles)",
+            firebaseStatus = firebaseStatus,
+            firebaseDetail = firebaseDetail,
+            aiModelStatus = if (aiConnected) "CONNECTED (${aiOutput.modelUsed})" else "FAILED (Local Fallback Active)",
+            analysisStatus = if (recognizedCount >= 6) "COMPLETE" else "INCOMPLETE (Insufficient Candles)",
+            externalHistoricalDataStatus = "Not Connected (Screenshot-Only Mode)"
+        )
 
         val ocrNote = if (!ocr.ocrError.isNullOrBlank()) {
             " (OCR note: ${ocr.ocrError})"
@@ -273,8 +338,8 @@ class TradingSignalEngine(
             priceActionSummary = aiOutput.priceActionNote,
             supportResistanceSummary = srSummary,
             candlestickPattern = patternSummary,
-            momentumSummary = technicalSnapshot.momentumSummary.takeIf { !it.startsWith("Unavailable") } ?: aiOutput.momentumSummary,
-            volatilitySummary = technicalSnapshot.volatilitySummary.takeIf { !it.startsWith("Unavailable") } ?: aiOutput.volatilitySummary,
+            momentumSummary = technicalSnapshot.momentumSummary.takeIf { !it.startsWith("Insufficient") } ?: aiOutput.momentumSummary,
+            volatilitySummary = technicalSnapshot.volatilitySummary.takeIf { !it.startsWith("Insufficient") } ?: aiOutput.volatilitySummary,
             higherTimeframeSummary = higherTfSummary,
             timeframeAgreement = multiTimeframes,
             technicalSnapshot = technicalSnapshot,
@@ -282,14 +347,22 @@ class TradingSignalEngine(
             explanation = buildString {
                 append(aiOutput.explanation)
                 if (needsAssetVerify) {
-                    append(" Note: Asset pair could not be verified with certainty—please verify chart header.")
+                    append(" Asset pair could not be confirmed from screen—please verify chart header.")
                 }
-                if (calibratedVision.candles.size < 3) {
-                    append(" Unsupported chart layout or fewer than 3 candles detected.")
+                if (!timeframeFound) {
+                    append(" Chart timeframe could not be read—please verify timeframe selector.")
+                }
+                if (recognizedCount < 6) {
+                    append(" NO TRADE: Fewer than 6 candles recognized inside chart boundaries.")
                 }
                 append(ocrNote)
             },
-            dataQuality = dataQuality,
+            dataQuality = dataQualityLabel,
+            detectedCandleCount = detectedCount,
+            recognizedCandleCount = recognizedCount,
+            candleQualityTier = qualityTier,
+            dataSourceMode = "Screenshot-Only Analysis (No External Market API)",
+            diagnosticStatus = diagnostics,
             historicalConfidencePercent = confidencePct,
             historicalSampleCount = sampleCount,
             modelUsed = aiOutput.modelUsed,
@@ -328,7 +401,7 @@ class TradingSignalEngine(
                 if (normOcr.equals(normAi, ignoreCase = true)) {
                     Triple(cleanOcr, "Verified (OCR + Vision)", false)
                 } else {
-                    Triple("UNKNOWN ASSET", "Conflict: OCR($cleanOcr) vs AI($cleanAi)", true)
+                    Triple(cleanOcr, "OCR Header (Vision disagreed: $cleanAi)", false)
                 }
             }
             cleanOcr != null -> Triple(cleanOcr, "OCR Header", false)

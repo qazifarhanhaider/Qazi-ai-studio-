@@ -144,6 +144,38 @@ fun SignalDetailScreen(
                     }
                 }
 
+                DetailSectionCard("Pipeline Diagnostics") {
+                    val diag = signal.diagnosticStatus
+                    val recCount = if (diag.recognizedCandlesCount > 0) diag.recognizedCandlesCount else signal.technicalSnapshot.candleCount
+                    val detCount = if (diag.detectedCandlesCount > 0) diag.detectedCandlesCount else recCount
+                    DiagnosticStatusRow("SCREEN CAPTURE", diag.screenCaptureStatus)
+                    DiagnosticStatusRow("OCR", diag.ocrStatus)
+                    DiagnosticStatusRow("ASSET DETECTION", diag.assetDetectionStatus)
+                    DiagnosticStatusRow("TIMEFRAME DETECTION", diag.timeframeDetectionStatus)
+                    DiagnosticStatusRow("EXPIRY DETECTION", diag.expiryDetectionStatus)
+                    DiagnosticStatusRow("CANDLE DETECTION", "$recCount recognized ($detCount detected)")
+                    DiagnosticStatusRow("DATA QUALITY", signal.candleQualityTier.label)
+                    DiagnosticStatusRow("OHLC DATA", diag.ohlcDataStatus)
+                    DiagnosticStatusRow("FIREBASE", diag.firebaseStatus)
+                    if (diag.firebaseDetail.isNotBlank()) {
+                        Text(
+                            text = diag.firebaseDetail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            fontSize = 10.sp
+                        )
+                    }
+                    DiagnosticStatusRow("AI MODEL", diag.aiModelStatus)
+                    DiagnosticStatusRow("ANALYSIS", diag.analysisStatus)
+                }
+
+                DetailSectionCard("Data Source Separation") {
+                    DetailLine("Analysis Mode", signal.dataSourceMode)
+                    DetailLine("Screenshot-Derived Candles", "${signal.recognizedCandleCount.takeIf { it > 0 } ?: signal.technicalSnapshot.candleCount} recognized")
+                    DetailLine("External Historical Market Data", signal.diagnosticStatus.externalHistoricalDataStatus)
+                    DetailLine("Data Quality", signal.dataQuality)
+                }
+
                 DetailSectionCard("Evidence & Market Assessment") {
                     Text(signal.explanation, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
                     Spacer(Modifier.height(6.dp))
@@ -158,7 +190,6 @@ fun SignalDetailScreen(
                     DetailLine("OCR Price Readout", signal.ocrDetectedPrice ?: "Unavailable")
                     DetailLine("Candle Countdown", signal.countdownAtScan ?: "Unavailable")
                     DetailLine("Secondary Verification", signal.secondaryVerificationStatus)
-                    DetailLine("Data Quality", signal.dataQuality)
                     DetailLine(
                         "Historical Confidence",
                         if (signal.historicalConfidencePercent != null) {
@@ -171,10 +202,12 @@ fun SignalDetailScreen(
 
                 DetailSectionCard("Technical Indicators (Strict OHLC)") {
                     val t = signal.technicalSnapshot
-                    DetailLine("Candles Extracted", "${t.candleCount}")
-                    DetailLine("EMA Status", t.emaStatus)
-                    DetailLine("EMA 9 / 20", "${t.ema9?.let { String.format("%.5f", it) } ?: "Unavailable"} / ${t.ema20?.let { String.format("%.5f", it) } ?: "Unavailable"}")
-                    DetailLine("EMA 50 / 200", "${t.ema50?.let { String.format("%.5f", it) } ?: "Unavailable"} / ${t.ema200?.let { String.format("%.5f", it) } ?: "Unavailable"}")
+                    DetailLine("Candles Recognized", "${t.candleCount}")
+                    DetailLine("EMA Alignment", t.emaStatus)
+                    DetailLine("EMA 9", t.ema9Status)
+                    DetailLine("EMA 20", t.ema20Status)
+                    DetailLine("EMA 50", t.ema50Status)
+                    DetailLine("EMA 200", t.ema200Status)
                     DetailLine("MA Crossover", t.maCrossover)
                     DetailLine("RSI (14)", t.rsiStatus)
                     DetailLine("MACD (12,26,9)", t.macdStatus)
@@ -246,9 +279,61 @@ private fun DetailSectionCard(title: String, content: @Composable () -> Unit) {
 private fun DetailLine(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, fontWeight = FontWeight.Medium)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            modifier = Modifier.padding(end = 12.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticStatusRow(label: String, statusValue: String) {
+    val upper = statusValue.uppercase()
+    val statusColor = when {
+        upper.startsWith("SUCCESS") ||
+            upper.startsWith("CONNECTED") ||
+            upper.startsWith("AVAILABLE") ||
+            upper.startsWith("COMPLETE") ||
+            upper == "GOOD" ||
+            (!upper.contains("FAILED") && !upper.contains("INSUFFICIENT") && !upper.contains("INCOMPLETE") && !upper.contains("NOT REQUIRED") && upper.contains("RECOGNIZED")) ->
+            SignalBuyGreen
+        upper.startsWith("NOT REQUIRED") || upper.startsWith("PARTIAL") ->
+            SignalWaitAmber
+        upper.startsWith("FAILED") || upper.startsWith("INSUFFICIENT") || upper.startsWith("INCOMPLETE") ->
+            SignalSellRed
+        else -> NeonCyan
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 11.sp
+        )
+        Text(
+            text = statusValue,
+            style = MaterialTheme.typography.labelSmall,
+            color = statusColor,
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.sp
+        )
     }
 }

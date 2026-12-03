@@ -500,7 +500,7 @@ class TradingVisionService : Service() {
                 panelView?.visibility = View.INVISIBLE
                 orbView?.visibility = View.INVISIBLE
                 laserView?.visibility = View.INVISIBLE
-                delay(85)
+                delay(140)
                 capturedBitmap = captureLatestScreenBitmapWithRetry()
                 val captureTime = System.currentTimeMillis()
 

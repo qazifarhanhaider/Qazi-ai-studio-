@@ -50,8 +50,27 @@ class TechnicalAnalysisEngineTest {
         assertNull(snap.bollingerUpper)
         assertNull(snap.atr14)
         assertNull(snap.stochRsiK)
-        assertTrue(snap.rsiStatus.startsWith("Unavailable"))
-        assertTrue(snap.macdStatus.startsWith("Unavailable"))
+        assertTrue(snap.rsiStatus.startsWith("Insufficient"))
+        assertTrue(snap.macdStatus.startsWith("Insufficient"))
+        assertTrue(snap.ema200Status.startsWith("Insufficient"))
+    }
+
+    @Test
+    fun `30 candles yields available EMA9 EMA20 RSI BB ATR while MACD and EMA200 report insufficient`() {
+        val candles30 = makeTrendCandles(30, step = 0.0004)
+        val snap = TechnicalAnalysisEngine.buildTechnicalSnapshot(candles30)
+
+        assertNotNull(snap.ema9)
+        assertNotNull(snap.ema20)
+        assertNull(snap.ema50)
+        assertNull(snap.ema200)
+        assertNotNull(snap.rsi14)
+        assertNull(snap.macdLine)
+        assertNotNull(snap.bollingerUpper)
+        assertNotNull(snap.atr14)
+        assertTrue(snap.rsiStatus.startsWith("Available — 30 candles"))
+        assertTrue(snap.macdStatus.startsWith("Insufficient — 30 candles"))
+        assertTrue(snap.ema200Status.contains("30/200"))
     }
 
     @Test
@@ -100,32 +119,32 @@ class TechnicalAnalysisEngineTest {
     }
 
     @Test
-    fun `local fallback synthesis returns NO_TRADE under 3 candles, WAIT under 12, and BUY_UP on aligned uptrend`() {
-        val twoCandles = makeTrendCandles(2)
-        val snapTwo = TechnicalAnalysisEngine.buildTechnicalSnapshot(twoCandles)
-        val paTwo = TechnicalAnalysisEngine.buildPriceActionSnapshot(twoCandles)
-        val resTwo = TechnicalAnalysisEngine.synthesizeLocalSignal(
-            candles = twoCandles,
-            technical = snapTwo,
-            priceAction = paTwo,
+    fun `local fallback synthesis returns NO_TRADE under 6 candles, WAIT under 15, and BUY_UP on aligned uptrend`() {
+        val fewCandles = makeTrendCandles(4)
+        val snapFew = TechnicalAnalysisEngine.buildTechnicalSnapshot(fewCandles)
+        val paFew = TechnicalAnalysisEngine.buildPriceActionSnapshot(fewCandles)
+        val resFew = TechnicalAnalysisEngine.synthesizeLocalSignal(
+            candles = fewCandles,
+            technical = snapFew,
+            priceAction = paFew,
             detectedPattern = CandlePattern.NONE,
             multiTimeframes = emptyList(),
             countdownIsFinalTwoSeconds = false
         )
-        assertEquals(com.example.domain.model.SignalDirection.NO_TRADE, resTwo.direction)
+        assertEquals(com.example.domain.model.SignalDirection.NO_TRADE, resFew.direction)
 
-        val eightCandles = makeTrendCandles(8)
-        val snapEight = TechnicalAnalysisEngine.buildTechnicalSnapshot(eightCandles)
-        val paEight = TechnicalAnalysisEngine.buildPriceActionSnapshot(eightCandles)
-        val resEight = TechnicalAnalysisEngine.synthesizeLocalSignal(
-            candles = eightCandles,
-            technical = snapEight,
-            priceAction = paEight,
+        val tenCandles = makeTrendCandles(10)
+        val snapTen = TechnicalAnalysisEngine.buildTechnicalSnapshot(tenCandles)
+        val paTen = TechnicalAnalysisEngine.buildPriceActionSnapshot(tenCandles)
+        val resTen = TechnicalAnalysisEngine.synthesizeLocalSignal(
+            candles = tenCandles,
+            technical = snapTen,
+            priceAction = paTen,
             detectedPattern = CandlePattern.NONE,
             multiTimeframes = emptyList(),
             countdownIsFinalTwoSeconds = false
         )
-        assertEquals(com.example.domain.model.SignalDirection.WAIT, resEight.direction)
+        assertEquals(com.example.domain.model.SignalDirection.WAIT, resTen.direction)
 
         val bullCandles = makeTrendCandles(40, step = 0.0004)
         val snapBull = TechnicalAnalysisEngine.buildTechnicalSnapshot(bullCandles)

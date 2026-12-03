@@ -709,13 +709,17 @@ fun FloatingSignalResultCard(
 
             HorizontalDivider(color = GlassBorder)
             Text("Indicator Confirmation:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+            val detCount = if (result.detectedCandleCount > 0) result.detectedCandleCount else result.technicalSnapshot.candleCount
+            val recCount = if (result.recognizedCandleCount > 0) result.recognizedCandleCount else result.technicalSnapshot.candleCount
+            SignalMetricRow("Detected Candles", "$detCount")
+            SignalMetricRow("Recognized Candles", "$recCount")
+            SignalMetricRow("Data Quality", result.candleQualityTier.label)
             SignalMetricRow("EMA", result.emaSummary)
             SignalMetricRow("RSI", result.rsiSummary)
             SignalMetricRow("MACD", result.macdSummary)
             SignalMetricRow("Support & Res", result.supportResistanceSummary)
             SignalMetricRow("Candlestick Pattern", result.candlestickPattern)
             SignalMetricRow("Volatility", result.volatilitySummary)
-            SignalMetricRow("Data Quality", result.dataQuality)
 
             if (result.modelUsed.startsWith("Local")) {
                 Surface(
