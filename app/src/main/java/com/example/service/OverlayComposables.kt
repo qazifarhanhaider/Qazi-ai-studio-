@@ -575,10 +575,22 @@ fun FloatingAnalysisPanel(
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text("SCAN INTERRUPTED", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
                             Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            OutlinedButton(
+                                onClick = onScanNow,
+                                enabled = !isPaused,
+                                modifier = Modifier.fillMaxWidth().height(42.dp).testTag("overlay_retry_scan_button"),
+                                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("RETRY SCAN", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -693,18 +705,33 @@ fun FloatingSignalResultCard(
                 }
             }
 
-            SignalMetricRow("Market Trend", result.marketTrend)
+            SignalMetricRow("Market Direction", result.marketTrend)
 
             HorizontalDivider(color = GlassBorder)
-            Text("Technical Analysis:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+            Text("Indicator Confirmation:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
             SignalMetricRow("EMA", result.emaSummary)
             SignalMetricRow("RSI", result.rsiSummary)
             SignalMetricRow("MACD", result.macdSummary)
             SignalMetricRow("Support & Res", result.supportResistanceSummary)
-            SignalMetricRow("Pattern", result.candlestickPattern)
-            SignalMetricRow("Momentum", result.momentumSummary)
+            SignalMetricRow("Candlestick Pattern", result.candlestickPattern)
             SignalMetricRow("Volatility", result.volatilitySummary)
             SignalMetricRow("Data Quality", result.dataQuality)
+
+            if (result.modelUsed.startsWith("Local")) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SignalWaitAmber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, SignalWaitAmber.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "Local OHLC Fallback • ${result.secondaryVerificationStatus}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SignalWaitAmber,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             // Final Result Banner
             Surface(
@@ -752,7 +779,7 @@ fun FloatingSignalResultCard(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("VIEW DETAILS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("VIEW ANALYSIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             OutlinedButton(

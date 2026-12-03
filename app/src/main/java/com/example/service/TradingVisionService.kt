@@ -36,6 +36,7 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.FirebaseBootstrap
 import com.example.data.local.SignalRepository
 import com.example.data.local.TradingVisionDatabase
 import com.example.data.preferences.UserPreferencesRepository
@@ -116,11 +117,13 @@ class TradingVisionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        FirebaseBootstrap.ensureFirebaseInitialized(applicationContext)
+        FirebaseBootstrap.ensureAppCheckConfiguredIfNeeded(applicationContext)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         prefsRepository = UserPreferencesRepository(applicationContext)
         val db = TradingVisionDatabase.getInstance(applicationContext)
         signalRepository = SignalRepository(db.signalDao(), db.executionLogDao())
-        signalEngine = TradingSignalEngine(signalRepository)
+        signalEngine = TradingSignalEngine(signalRepository, applicationContext)
         createNotificationChannels()
         updateDisplayMetrics()
     }
@@ -134,6 +137,8 @@ class TradingVisionService : Service() {
             ACTION_TRIGGER_SCAN -> {
                 if (mediaProjection != null) {
                     openPanelAndScan()
+                } else {
+                    SessionCoordinator.setError("Screen capture session expired. Open AI Trading Vision and tap START AI.")
                 }
                 return START_NOT_STICKY
             }
@@ -478,6 +483,10 @@ class TradingVisionService : Service() {
 
     private fun triggerChartScan() {
         if (SessionCoordinator.isScanning.value || SessionCoordinator.isPaused.value) return
+        if (mediaProjection == null || imageReader == null) {
+            SessionCoordinator.setError("Screen capture session not active. Tap START AI in AI Trading Vision to re-authorize.")
+            return
+        }
         activeScanJob?.cancel()
         activeScanJob = serviceScope.launch {
             SessionCoordinator.setScanning(true)
@@ -487,13 +496,13 @@ class TradingVisionService : Service() {
             )
             var capturedBitmap: Bitmap? = null
             try {
-                // Temporarily hide overlays for ~85ms to grab unobstructed chart pixels
+                // Temporarily hide overlays to grab unobstructed trading chart pixels
                 panelView?.visibility = View.INVISIBLE
                 orbView?.visibility = View.INVISIBLE
                 laserView?.visibility = View.INVISIBLE
                 delay(85)
+                capturedBitmap = captureLatestScreenBitmapWithRetry()
                 val captureTime = System.currentTimeMillis()
-                capturedBitmap = captureLatestScreenBitmap()
 
                 // Show orb, compact HUD panel, AND full-chart colorful neon laser animation immediately
                 orbView?.visibility = View.VISIBLE
@@ -504,7 +513,7 @@ class TradingVisionService : Service() {
                 }
 
                 if (capturedBitmap == null) {
-                    SessionCoordinator.setError("No screen frame ready yet. Open your chart app and tap SCAN AGAIN.")
+                    SessionCoordinator.setError("No screen frame ready yet. Open your chart in Chrome/broker app and tap RETRY SCAN.")
                     return@launch
                 }
 
@@ -585,6 +594,18 @@ class TradingVisionService : Service() {
                 }
             }
         }
+    }
+
+    private suspend fun captureLatestScreenBitmapWithRetry(): Bitmap? {
+        repeat(8) { attempt ->
+            val bmp = captureLatestScreenBitmap()
+            if (bmp != null) return bmp
+            if (attempt == 3 && mediaProjection != null && virtualDisplay == null) {
+                withContext(Dispatchers.Main.immediate) { setupVirtualDisplay() }
+            }
+            delay(65)
+        }
+        return null
     }
 
     private suspend fun captureLatestScreenBitmap(): Bitmap? = withContext(Dispatchers.Default) {

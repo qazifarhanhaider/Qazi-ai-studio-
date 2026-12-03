@@ -19,31 +19,35 @@ data class OcrChartExtraction(
     val latestPriceLabel: String? = null,
     val indicatorMentions: List<String> = emptyList(),
     val countdown: CountdownInfo = CountdownInfo(),
-    val rawLinesCount: Int = 0
+    val rawLinesCount: Int = 0,
+    val ocrError: String? = null
 )
 
-class ChartOcrAnalyzer {
+open class ChartOcrAnalyzer {
 
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
     private val knownCodes = setOf(
-        "USD", "EUR", "GBP", "JPY", "INR", "AUD", "CAD", "CHF", "NZD", "BTC", "ETH", "XAU", "XAG"
+        "USD", "EUR", "GBP", "JPY", "INR", "AUD", "CAD", "CHF", "NZD",
+        "BTC", "ETH", "SOL", "XRP", "BNB", "LTC", "ADA", "DOGE",
+        "XAU", "XAG", "SGD", "HKD", "TRY", "MXN", "ZAR", "CNY", "BRL"
     )
 
-    suspend fun extractLabels(bitmap: Bitmap): OcrChartExtraction {
+    open suspend fun extractLabels(bitmap: Bitmap): OcrChartExtraction {
         // 1. Scan top header bar region first for higher-confidence asset & timeframe selector reading
         val headerHeight = (bitmap.height * 0.24f).toInt().coerceIn(32, bitmap.height)
         val headerBitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, headerHeight)
+        var capturedError: String? = null
         val headerText = try {
-            recognizeText(headerBitmap)
+            recognizeText(headerBitmap) { err -> capturedError = err }
         } finally {
             if (headerBitmap !== bitmap && !headerBitmap.isRecycled) headerBitmap.recycle()
         }
 
-        val fullText = recognizeText(bitmap)
-        if (fullText.isBlank() && headerText.isBlank()) return OcrChartExtraction()
+        val fullText = recognizeText(bitmap) { err -> if (capturedError == null) capturedError = err }
+        if (fullText.isBlank() && headerText.isBlank()) return OcrChartExtraction(ocrError = capturedError)
 
         val headerLines = headerText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val fullLines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -162,14 +166,18 @@ class ChartOcrAnalyzer {
         return tokenRegex.find(line)?.value?.trim()
     }
 
-    private suspend fun recognizeText(bitmap: Bitmap): String =
+    private suspend fun recognizeText(
+        bitmap: Bitmap,
+        onError: (String) -> Unit = {}
+    ): String =
         suspendCancellableCoroutine { cont ->
             val image = InputImage.fromBitmap(bitmap, 0)
             recognizer.process(image)
                 .addOnSuccessListener { visionText ->
                     if (cont.isActive) cont.resume(visionText.text)
                 }
-                .addOnFailureListener {
+                .addOnFailureListener { e ->
+                    onError(e.localizedMessage ?: "ML Kit OCR failed")
                     if (cont.isActive) cont.resume("")
                 }
         }

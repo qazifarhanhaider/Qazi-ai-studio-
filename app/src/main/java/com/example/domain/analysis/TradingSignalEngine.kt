@@ -1,6 +1,10 @@
 package com.example.domain.analysis
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
+import com.example.ai.AiChartAnalysisException
+import com.example.ai.AiVisionAnalysisOutput
 import com.example.ai.GeminiChartAnalyzer
 import com.example.data.local.SignalRepository
 import com.example.domain.model.AiModelProfile
@@ -16,9 +20,14 @@ import kotlinx.coroutines.withContext
 
 class TradingSignalEngine(
     private val signalRepository: SignalRepository,
+    context: Context? = null,
     private val ocrAnalyzer: ChartOcrAnalyzer = ChartOcrAnalyzer(),
-    private val geminiAnalyzer: GeminiChartAnalyzer = GeminiChartAnalyzer()
+    private val geminiAnalyzer: GeminiChartAnalyzer = GeminiChartAnalyzer(context?.applicationContext)
 ) {
+
+    companion object {
+        private const val TAG = "TradingSignalEngine"
+    }
 
     suspend fun analyzeChartBitmap(
         rawBitmap: Bitmap,
@@ -82,12 +91,21 @@ class TradingSignalEngine(
         onProgress(
             AnalysisProgress(
                 stage = ScanStage.AI_VISION,
-                detail = "Verifying chart & asset with ${modelProfile.displayName}...",
+                detail = "Analyzing chart & structure with ${modelProfile.displayName}...",
                 countdown = ocr.countdown
             )
         )
 
-        val aiOutput = try {
+        val preliminaryTf = ocr.detectedTimeframe
+        val preliminaryMultiTf = if (preliminaryTf != null) {
+            withContext(Dispatchers.Default) {
+                TechnicalAnalysisEngine.evaluateMultiTimeframes(calibratedVision.candles, preliminaryTf)
+            }
+        } else {
+            emptyList()
+        }
+
+        val aiOutput: AiVisionAnalysisOutput = try {
             geminiAnalyzer.analyzeChart(
                 chartBitmap = calibratedVision.croppedChartBitmap,
                 modelProfile = modelProfile,
@@ -99,6 +117,50 @@ class TradingSignalEngine(
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            // Safe local processing fallback: never terminate scanning if Firebase/AI is unavailable.
+            val aiError = if (e is AiChartAnalysisException) {
+                "${e.category.label}: ${e.userMessage}"
+            } else {
+                e.localizedMessage ?: "AI Vision unavailable"
+            }
+            Log.e(TAG, "Gemini AI unavailable; falling back to verified local OHLC/CV pipeline -> $aiError", e)
+
+            onProgress(
+                AnalysisProgress(
+                    stage = ScanStage.LOCAL_TA,
+                    detail = "AI unavailable (${e.localizedMessage?.take(42) ?: "fallback"}); completing local technical analysis...",
+                    countdown = ocr.countdown
+                )
+            )
+
+            val local = withContext(Dispatchers.Default) {
+                TechnicalAnalysisEngine.synthesizeLocalSignal(
+                    candles = calibratedVision.candles,
+                    technical = technicalSnapshot,
+                    priceAction = priceActionSnapshot,
+                    detectedPattern = detectedPattern,
+                    multiTimeframes = preliminaryMultiTf,
+                    countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow
+                )
+            }
+
+            AiVisionAnalysisOutput(
+                detectedAsset = ocr.headerAssetCandidate ?: ocr.detectedAsset ?: "UNKNOWN ASSET",
+                detectedChartTimeframe = ocr.detectedTimeframeLabel ?: "UNKNOWN TIMEFRAME",
+                detectedTradeExpiry = ocr.detectedExpiryLabel ?: "UNKNOWN EXPIRY",
+                direction = local.direction,
+                marketTrend = local.marketDirection,
+                marketCondition = local.marketCondition,
+                candlestickPattern = local.candlestickPattern,
+                momentumSummary = technicalSnapshot.momentumSummary,
+                volatilitySummary = technicalSnapshot.volatilitySummary,
+                priceActionNote = local.priceActionNote,
+                higherTimeframeConfirmation = local.higherTimeframeConfirmation,
+                explanation = "${local.rationale} [AI Cloud Fallback Reason: $aiError]",
+                modelUsed = "Local CV + Technical Engine",
+                secondaryVerificationStatus = aiError
+            )
         } finally {
             if (!calibratedVision.croppedChartBitmap.isRecycled) {
                 calibratedVision.croppedChartBitmap.recycle()
@@ -187,6 +249,12 @@ class TradingSignalEngine(
             aiOutput.candlestickPattern
         }
 
+        val ocrNote = if (!ocr.ocrError.isNullOrBlank()) {
+            " (OCR note: ${ocr.ocrError})"
+        } else {
+            ""
+        }
+
         val result = TradingSignalResult(
             assetName = resolvedAsset,
             assetNeedsVerification = needsAssetVerify,
@@ -211,10 +279,15 @@ class TradingSignalEngine(
             timeframeAgreement = multiTimeframes,
             technicalSnapshot = technicalSnapshot,
             priceAction = priceActionSnapshot,
-            explanation = if (needsAssetVerify) {
-                "${aiOutput.explanation} Note: Asset pair could not be verified with certainty—please verify chart header."
-            } else {
-                aiOutput.explanation
+            explanation = buildString {
+                append(aiOutput.explanation)
+                if (needsAssetVerify) {
+                    append(" Note: Asset pair could not be verified with certainty—please verify chart header.")
+                }
+                if (calibratedVision.candles.size < 3) {
+                    append(" Unsupported chart layout or fewer than 3 candles detected.")
+                }
+                append(ocrNote)
             },
             dataQuality = dataQuality,
             historicalConfidencePercent = confidencePct,
@@ -253,7 +326,7 @@ class TradingSignalEngine(
                 val normOcr = cleanOcr.replace(" (OTC)", "").replace(" ", "")
                 val normAi = cleanAi.replace(" (OTC)", "").replace(" ", "")
                 if (normOcr.equals(normAi, ignoreCase = true)) {
-                    Triple(cleanOcr, "Verified (OCR + Vision AI)", false)
+                    Triple(cleanOcr, "Verified (OCR + Vision)", false)
                 } else {
                     Triple("UNKNOWN ASSET", "Conflict: OCR($cleanOcr) vs AI($cleanAi)", true)
                 }

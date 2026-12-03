@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.domain.analysis.OcrChartExtraction
@@ -9,6 +10,7 @@ import com.example.domain.model.PriceActionSnapshot
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TechnicalSnapshot
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -25,6 +27,25 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+enum class AiFailureCategory(val label: String) {
+    FIREBASE_NOT_INITIALIZED("Firebase Not Initialized"),
+    APP_CHECK_OR_AUTH("App Check / Auth Rejected"),
+    NETWORK_OFFLINE("No Internet Connection"),
+    TIMEOUT("Analysis Timeout"),
+    QUOTA_OR_SERVER("AI Service Busy / Quota"),
+    INVALID_API_CONFIG("Invalid AI Configuration"),
+    INVALID_RESPONSE("Malformed AI Response")
+}
+
+class AiChartAnalysisException(
+    val category: AiFailureCategory,
+    val userMessage: String,
+    cause: Throwable? = null
+) : IllegalStateException(userMessage, cause)
 
 data class AiVisionAnalysisOutput(
     val detectedAsset: String,
@@ -43,7 +64,9 @@ data class AiVisionAnalysisOutput(
     val secondaryVerificationStatus: String
 )
 
-class GeminiChartAnalyzer {
+open class GeminiChartAnalyzer(context: Context? = null) {
+
+    private val appContext: Context? = context?.applicationContext ?: context
 
     companion object {
         private const val TAG = "GeminiChartAnalyzer"
@@ -102,9 +125,27 @@ class GeminiChartAnalyzer {
         )
     )
 
+    private fun ensureFirebaseReadyOrThrow() {
+        val ready = if (appContext != null) {
+            FirebaseBootstrap.ensureFirebaseInitialized(appContext) != null
+        } else {
+            runCatching { FirebaseApp.getInstance() }.isSuccess
+        }
+        if (!ready) {
+            throw AiChartAnalysisException(
+                category = AiFailureCategory.FIREBASE_NOT_INITIALIZED,
+                userMessage = FirebaseBootstrap.lastDiagnosticMessage()
+            )
+        }
+        if (appContext != null) {
+            FirebaseBootstrap.ensureAppCheckConfiguredIfNeeded(appContext)
+        }
+    }
+
     private fun buildModel(profile: AiModelProfile, schema: Schema): GenerativeModel {
         val level = if (profile.usesLowThinking) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
-        return Firebase.ai.generativeModel(
+        val app = FirebaseApp.getInstance()
+        return Firebase.ai(app = app).generativeModel(
             modelName = profile.modelId,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
@@ -138,6 +179,56 @@ class GeminiChartAnalyzer {
         return false
     }
 
+    private fun classifyAiException(e: Exception): AiChartAnalysisException {
+        if (e is AiChartAnalysisException) return e
+        val msg = e.message.orEmpty()
+        val lower = msg.lowercase()
+        return when {
+            "firebaseapp is not initialized" in lower || "default firebaseapp" in lower ->
+                AiChartAnalysisException(
+                    AiFailureCategory.FIREBASE_NOT_INITIALIZED,
+                    "FirebaseApp is not initialized in this process. Ensure google-services.json matches com.aistudio.tradingvision.kxrmpz.",
+                    e
+                )
+            "app check" in lower || "403" in lower || "attestation" in lower ->
+                AiChartAnalysisException(
+                    AiFailureCategory.APP_CHECK_OR_AUTH,
+                    "Firebase App Check rejected AI request (HTTP 403). Verify debug token or Firebase AI Logic provisioning.",
+                    e
+                )
+            "api key" in lower || "401" in lower || "permission_denied" in lower ->
+                AiChartAnalysisException(
+                    AiFailureCategory.INVALID_API_CONFIG,
+                    "Invalid Firebase / AI configuration (${msg.take(90)}).",
+                    e
+                )
+            e is TimeoutCancellationException || e is RequestTimeoutException || e is SocketTimeoutException || "timeout" in lower || "deadline" in lower ->
+                AiChartAnalysisException(
+                    AiFailureCategory.TIMEOUT,
+                    "Gemini AI analysis timed out waiting for server response.",
+                    e
+                )
+            e is UnknownHostException || (e is IOException) || "unable to resolve host" in lower || "network" in lower ->
+                AiChartAnalysisException(
+                    AiFailureCategory.NETWORK_OFFLINE,
+                    "Internet connection unavailable for Gemini Vision.",
+                    e
+                )
+            e is QuotaExceededException || "429" in lower || "503" in lower || "quota" in lower ->
+                AiChartAnalysisException(
+                    AiFailureCategory.QUOTA_OR_SERVER,
+                    "AI service temporarily busy or quota exceeded. Retry shortly.",
+                    e
+                )
+            else ->
+                AiChartAnalysisException(
+                    AiFailureCategory.INVALID_RESPONSE,
+                    e.localizedMessage ?: "Gemini AI call failed.",
+                    e
+                )
+        }
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
@@ -161,7 +252,7 @@ class GeminiChartAnalyzer {
         }
     }
 
-    suspend fun analyzeChart(
+    open suspend fun analyzeChart(
         chartBitmap: Bitmap,
         modelProfile: AiModelProfile,
         vision: VisionChartExtraction,
@@ -170,7 +261,14 @@ class GeminiChartAnalyzer {
         priceAction: PriceActionSnapshot,
         runSecondaryVerification: Boolean
     ): AiVisionAnalysisOutput {
-        val primaryModel = buildModel(modelProfile, chartSchema)
+        ensureFirebaseReadyOrThrow()
+
+        val primaryModel = try {
+            buildModel(modelProfile, chartSchema)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            throw classifyAiException(e)
+        }
 
         val promptText = buildString {
             appendLine("You are an institutional technical chart vision system.")
@@ -205,26 +303,44 @@ class GeminiChartAnalyzer {
             text(promptText)
         }
 
-        val (jsonString, usedModelName) = runWithFallback(
-            primary = primaryModel,
-            fallback = fallbackVisionModel
-        ) { model, tier ->
-            val buffer = StringBuilder()
-            model.generateContentStream(multimodalPrompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
+        val (jsonString, usedModelName) = try {
+            runWithFallback(
+                primary = primaryModel,
+                fallback = fallbackVisionModel
+            ) { model, tier ->
+                val buffer = StringBuilder()
+                model.generateContentStream(multimodalPrompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
                 }
+                val actualName = if (tier == "primary") modelProfile.modelId else AiModelProfile.GEMINI_3_5_FLASH_LITE.modelId
+                buffer.toString() to actualName
             }
-            val actualName = if (tier == "primary") modelProfile.modelId else AiModelProfile.GEMINI_3_5_FLASH_LITE.modelId
-            buffer.toString() to actualName
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw classifyAiException(e)
         }
 
         if (jsonString.isBlank()) {
-            throw IllegalStateException("Gemini Vision returned an empty response.")
+            throw AiChartAnalysisException(
+                AiFailureCategory.INVALID_RESPONSE,
+                "Gemini Vision returned an empty response."
+            )
         }
 
-        val obj = JSONObject(jsonString)
+        val obj = try {
+            JSONObject(jsonString)
+        } catch (e: Exception) {
+            throw AiChartAnalysisException(
+                AiFailureCategory.INVALID_RESPONSE,
+                "Gemini Vision returned malformed JSON.",
+                e
+            )
+        }
+
         var finalDirection = runCatching {
             SignalDirection.valueOf(obj.optString("signal", "WAIT"))
         }.getOrDefault(SignalDirection.WAIT)

@@ -237,14 +237,16 @@ object ChartVisionProcessor {
         }
     }
 
-    /** Returns +1 for bullish green, -1 for bearish red, 0 for background/grid */
+    /** Returns +1 for bullish green/teal, -1 for bearish red/coral, 0 for background/grid/cyan text */
     private fun classifyCandlePixel(color: Int): Int {
         val r = Color.red(color)
         val g = Color.green(color)
         val b = Color.blue(color)
         return when {
-            g > r + 22 && g > b + 12 && g > 75 -> 1
-            r > g + 22 && r > b + 12 && r > 75 -> -1
+            // Standard green or TradingView teal-green (#26A69A / #089981) while excluding cyan text (b > g)
+            g > r + 22 && g >= b && g > 72 -> 1
+            // Standard red or coral-red (#EF5350 / #F23645)
+            r > g + 22 && r > b + 10 && r > 75 -> -1
             else -> 0
         }
     }

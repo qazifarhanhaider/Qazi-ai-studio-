@@ -4,6 +4,7 @@ import com.example.domain.model.CandlePattern
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DetectedCandle
 import com.example.domain.model.PriceActionSnapshot
+import com.example.domain.model.SignalDirection
 import com.example.domain.model.TechnicalSnapshot
 import com.example.domain.model.TimeframeReading
 import kotlin.math.abs
@@ -169,14 +170,19 @@ object TechnicalAnalysisEngine {
         val ema200 = computeEma(closes, 200)
 
         val emaStatus = when {
+            ema9 != null && ema20 != null && ema50 != null && ema200 != null -> when {
+                ema9 > ema20 && ema20 > ema50 && ema50 > ema200 -> "Bullish (EMA 9>20>50>200)"
+                ema9 < ema20 && ema20 < ema50 && ema50 < ema200 -> "Bearish (EMA 9<20<50<200)"
+                else -> "Mixed (9/20/50/200)"
+            }
             ema9 != null && ema20 != null && ema50 != null -> when {
-                ema9 > ema20 && ema20 > ema50 -> "Bullish (EMA 9>20>50)"
-                ema9 < ema20 && ema20 < ema50 -> "Bearish (EMA 9<20<50)"
-                else -> "Mixed (9/20/50)"
+                ema9 > ema20 && ema20 > ema50 -> "Bullish (EMA 9>20>50; 200 <200c)"
+                ema9 < ema20 && ema20 < ema50 -> "Bearish (EMA 9<20<50; 200 <200c)"
+                else -> "Mixed (9/20/50; 200 <200c)"
             }
             ema9 != null && ema20 != null -> when {
-                ema9 > ema20 -> "Bullish (EMA 9>20; 50/200 unavailable)"
-                ema9 < ema20 -> "Bearish (EMA 9<20; 50/200 unavailable)"
+                ema9 > ema20 -> "Bullish (EMA 9>20; 50/200 <50c)"
+                ema9 < ema20 -> "Bearish (EMA 9<20; 50/200 <50c)"
                 else -> "Neutral (EMA 9=20)"
             }
             else -> "Unavailable (<9 candles)"
@@ -459,5 +465,195 @@ object TechnicalAnalysisEngine {
             if (match != null) match.add(value) else clusters.add(mutableListOf(value))
         }
         return clusters.map { it.average() }
+    }
+
+    data class LocalSignalSynthesis(
+        val direction: SignalDirection,
+        val marketDirection: String,
+        val marketCondition: String,
+        val candlestickPattern: String,
+        val priceActionNote: String,
+        val higherTimeframeConfirmation: String,
+        val rationale: String
+    )
+
+    fun synthesizeLocalSignal(
+        candles: List<DetectedCandle>,
+        technical: TechnicalSnapshot,
+        priceAction: PriceActionSnapshot,
+        detectedPattern: CandlePattern,
+        multiTimeframes: List<TimeframeReading>,
+        countdownIsFinalTwoSeconds: Boolean
+    ): LocalSignalSynthesis {
+        if (candles.size < 3) {
+            return LocalSignalSynthesis(
+                direction = SignalDirection.NO_TRADE,
+                marketDirection = "Unavailable",
+                marketCondition = "Insufficient Data (<3 candles)",
+                candlestickPattern = CandlePattern.NONE.displayName,
+                priceActionNote = "Unsupported or non-chart view (<3 candles detected)",
+                higherTimeframeConfirmation = "Unavailable",
+                rationale = "Fewer than 3 candlestick columns were detected. Open a clear candlestick chart before trading."
+            )
+        }
+
+        var bullScore = 0
+        var bearScore = 0
+        val reasons = mutableListOf<String>()
+
+        // 1. EMA alignment (9/20/50/200 only when computed from real candles)
+        val e9 = technical.ema9
+        val e20 = technical.ema20
+        val e50 = technical.ema50
+        val e200 = technical.ema200
+        if (e9 != null && e20 != null) {
+            if (e9 > e20) {
+                bullScore += 2
+                reasons.add("EMA 9 > EMA 20")
+            } else if (e9 < e20) {
+                bearScore += 2
+                reasons.add("EMA 9 < EMA 20")
+            }
+        }
+        if (e20 != null && e50 != null) {
+            if (e20 > e50) {
+                bullScore += 1
+            } else if (e20 < e50) {
+                bearScore += 1
+            }
+        }
+        if (e50 != null && e200 != null) {
+            if (e50 > e200) bullScore += 1 else if (e50 < e200) bearScore += 1
+        }
+
+        // 2. RSI 14 filter
+        technical.rsi14?.let { rsi ->
+            when {
+                rsi in 52.0..69.0 -> {
+                    bullScore += 1
+                    reasons.add("RSI ${String.format("%.1f", rsi)} bullish zone")
+                }
+                rsi in 31.0..48.0 -> {
+                    bearScore += 1
+                    reasons.add("RSI ${String.format("%.1f", rsi)} bearish zone")
+                }
+                rsi >= 75.0 -> {
+                    // Overbought caution against chasing BUY
+                    bullScore -= 1
+                    reasons.add("RSI ${String.format("%.1f", rsi)} overbought")
+                }
+                rsi <= 25.0 -> {
+                    bearScore -= 1
+                    reasons.add("RSI ${String.format("%.1f", rsi)} oversold")
+                }
+            }
+        }
+
+        // 3. MACD histogram
+        technical.macdHistogram?.let { hist ->
+            if (hist > 0) {
+                bullScore += 1
+                reasons.add("MACD hist bullish")
+            } else if (hist < 0) {
+                bearScore += 1
+                reasons.add("MACD hist bearish")
+            }
+        }
+
+        // 4. Candlestick pattern
+        when (detectedPattern) {
+            CandlePattern.BULLISH_ENGULFING, CandlePattern.HAMMER -> {
+                bullScore += 2
+                reasons.add(detectedPattern.displayName)
+            }
+            CandlePattern.BEARISH_ENGULFING, CandlePattern.SHOOTING_STAR -> {
+                bearScore += 2
+                reasons.add(detectedPattern.displayName)
+            }
+            CandlePattern.DOJI -> {
+                reasons.add("Doji indecision")
+            }
+            else -> Unit
+        }
+
+        // 5. Momentum & Swing Structure
+        when {
+            technical.momentumSummary.startsWith("Bullish") -> bullScore += 1
+            technical.momentumSummary.startsWith("Bearish") -> bearScore += 1
+        }
+        when {
+            technical.structureSummary.contains("Bullish") -> bullScore += 1
+            technical.structureSummary.contains("Bearish") -> bearScore += 1
+        }
+
+        // 6. Bollinger extreme reversion check
+        val latestClose = candles.last().close
+        if (technical.bollingerUpper != null && technical.bollingerLower != null) {
+            if (latestClose > technical.bollingerUpper) {
+                reasons.add("Above upper Bollinger band")
+            } else if (latestClose < technical.bollingerLower) {
+                reasons.add("Below lower Bollinger band")
+            }
+        }
+
+        // 7. Multi-timeframe confirmation (strictly from real reconstructed higher TF bars)
+        val higherAvailable = multiTimeframes.filter { it.available }
+        val bullHigher = higherAvailable.count { it.bias == "Bullish" }
+        val bearHigher = higherAvailable.count { it.bias == "Bearish" }
+        val higherTfText = if (higherAvailable.isEmpty()) {
+            "Unavailable"
+        } else {
+            higherAvailable.joinToString(" • ") { "${it.timeframe.code}: ${it.bias}" }
+        }
+        if (bullHigher > bearHigher) bullScore += 1
+        if (bearHigher > bullHigher) bearScore += 1
+
+        val marketDirection = when {
+            bullScore >= bearScore + 2 -> "Bullish"
+            bearScore >= bullScore + 2 -> "Bearish"
+            else -> "Sideways"
+        }
+
+        val marketCondition = when {
+            candles.size < 12 -> "Insufficient History (${candles.size} candles)"
+            technical.volatilitySummary.startsWith("Sudden") -> "High Volatility Spike"
+            abs(bullScore - bearScore) >= 4 -> "Strong Trend"
+            abs(bullScore - bearScore) >= 2 -> "Weak Trend"
+            else -> "Sideways / Consolidating"
+        }
+
+        val netDiff = bullScore - bearScore
+        val direction = when {
+            candles.size < 12 -> SignalDirection.WAIT
+            detectedPattern == CandlePattern.DOJI && abs(netDiff) < 4 -> SignalDirection.WAIT
+            countdownIsFinalTwoSeconds && abs(netDiff) < 4 -> SignalDirection.WAIT
+            netDiff >= 3 -> SignalDirection.BUY_UP
+            netDiff <= -3 -> SignalDirection.SELL_DOWN
+            else -> SignalDirection.WAIT
+        }
+
+        val rationale = buildString {
+            append("On-device OHLC engine analyzed ${candles.size} detected candles. ")
+            if (reasons.isNotEmpty()) {
+                append("Evidence: ${reasons.joinToString(", ")}. ")
+            }
+            if (candles.size < 12) {
+                append("Fewer than 12 historical candles visible; signal held at WAIT.")
+            } else if (direction == SignalDirection.WAIT) {
+                append("Bullish/bearish factors are mixed (net score $netDiff); waiting for clearer confirmation.")
+            } else {
+                append("Confluence score ${if (netDiff > 0) "+$netDiff" else netDiff} favors ${direction.label}.")
+            }
+        }
+
+        return LocalSignalSynthesis(
+            direction = direction,
+            marketDirection = marketDirection,
+            marketCondition = marketCondition,
+            candlestickPattern = detectedPattern.displayName,
+            priceActionNote = priceAction.status,
+            higherTimeframeConfirmation = higherTfText,
+            rationale = rationale
+        )
     }
 }

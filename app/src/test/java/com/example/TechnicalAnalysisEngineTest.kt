@@ -98,4 +98,48 @@ class TechnicalAnalysisEngineTest {
         assertFalse(m5.available) // 16 * 1m < 20 (needs 4 * 5m = 20)
         assertFalse(h1.available)
     }
+
+    @Test
+    fun `local fallback synthesis returns NO_TRADE under 3 candles, WAIT under 12, and BUY_UP on aligned uptrend`() {
+        val twoCandles = makeTrendCandles(2)
+        val snapTwo = TechnicalAnalysisEngine.buildTechnicalSnapshot(twoCandles)
+        val paTwo = TechnicalAnalysisEngine.buildPriceActionSnapshot(twoCandles)
+        val resTwo = TechnicalAnalysisEngine.synthesizeLocalSignal(
+            candles = twoCandles,
+            technical = snapTwo,
+            priceAction = paTwo,
+            detectedPattern = CandlePattern.NONE,
+            multiTimeframes = emptyList(),
+            countdownIsFinalTwoSeconds = false
+        )
+        assertEquals(com.example.domain.model.SignalDirection.NO_TRADE, resTwo.direction)
+
+        val eightCandles = makeTrendCandles(8)
+        val snapEight = TechnicalAnalysisEngine.buildTechnicalSnapshot(eightCandles)
+        val paEight = TechnicalAnalysisEngine.buildPriceActionSnapshot(eightCandles)
+        val resEight = TechnicalAnalysisEngine.synthesizeLocalSignal(
+            candles = eightCandles,
+            technical = snapEight,
+            priceAction = paEight,
+            detectedPattern = CandlePattern.NONE,
+            multiTimeframes = emptyList(),
+            countdownIsFinalTwoSeconds = false
+        )
+        assertEquals(com.example.domain.model.SignalDirection.WAIT, resEight.direction)
+
+        val bullCandles = makeTrendCandles(40, step = 0.0004)
+        val snapBull = TechnicalAnalysisEngine.buildTechnicalSnapshot(bullCandles)
+        val paBull = TechnicalAnalysisEngine.buildPriceActionSnapshot(bullCandles)
+        val mtfBull = TechnicalAnalysisEngine.evaluateMultiTimeframes(bullCandles, ChartTimeframe.M1)
+        val resBull = TechnicalAnalysisEngine.synthesizeLocalSignal(
+            candles = bullCandles,
+            technical = snapBull,
+            priceAction = paBull,
+            detectedPattern = CandlePattern.BULLISH_ENGULFING,
+            multiTimeframes = mtfBull,
+            countdownIsFinalTwoSeconds = false
+        )
+        assertEquals(com.example.domain.model.SignalDirection.BUY_UP, resBull.direction)
+        assertEquals("Bullish", resBull.marketDirection)
+    }
 }

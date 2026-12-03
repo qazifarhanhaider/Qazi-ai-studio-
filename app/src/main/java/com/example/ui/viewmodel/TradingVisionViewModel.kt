@@ -59,7 +59,7 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
         val db = TradingVisionDatabase.getInstance(application)
         SignalRepository(db.signalDao(), db.executionLogDao())
     }
-    private val signalEngine = TradingSignalEngine(signalRepo)
+    private val signalEngine = TradingSignalEngine(signalRepo, application)
 
     val userSettings: StateFlow<UserSettings> = prefsRepo.userSettings.stateIn(
         scope = viewModelScope,
