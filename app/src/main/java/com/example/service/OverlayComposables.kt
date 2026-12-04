@@ -14,6 +14,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,8 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Pause
@@ -47,11 +49,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.LaserBeamIntensity
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
@@ -456,7 +463,9 @@ fun FloatingAnalysisPanel(
     onMinimize: () -> Unit,
     onStopService: () -> Unit,
     onViewDetails: (Long) -> Unit,
-    onDismissResultOk: () -> Unit
+    onDismissResultOk: () -> Unit,
+    onManualCorrection: (asset: String?, timeframe: ChartTimeframe?, expiry: String?) -> Unit = { _, _, _ -> },
+    onSetPanelFocusable: (Boolean) -> Unit = {}
 ) {
     TradingVisionTheme {
         Surface(
@@ -609,7 +618,9 @@ fun FloatingAnalysisPanel(
                         result = latestResult,
                         onOk = onDismissResultOk,
                         onViewDetails = { onViewDetails(latestResult.id) },
-                        onScanAgain = onScanNow
+                        onScanAgain = onScanNow,
+                        onManualCorrection = onManualCorrection,
+                        onSetPanelFocusable = onSetPanelFocusable
                     )
                 } else if (!isScanning) {
                     Button(
@@ -653,12 +664,15 @@ fun FloatingAnalysisPanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FloatingSignalResultCard(
     result: TradingSignalResult,
     onOk: () -> Unit,
     onViewDetails: () -> Unit,
-    onScanAgain: () -> Unit
+    onScanAgain: () -> Unit,
+    onManualCorrection: (asset: String?, timeframe: ChartTimeframe?, expiry: String?) -> Unit = { _, _, _ -> },
+    onSetPanelFocusable: (Boolean) -> Unit = {}
 ) {
     val signalColor = when (result.direction) {
         SignalDirection.BUY_UP -> SignalBuyGreen
@@ -669,10 +683,19 @@ fun FloatingSignalResultCard(
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     val recCount = if (result.recognizedCandleCount > 0) result.recognizedCandleCount else result.technicalSnapshot.candleCount
 
+    val missingAsset = result.assetNeedsVerification || result.assetName.contains("UNKNOWN", true)
+    val missingTf = result.timeframeNeedsVerification || result.detectedTimeframeLabel.contains("UNKNOWN", true)
+    val missingExpiry = result.expiryNeedsVerification || result.detectedExpiryLabel.contains("UNKNOWN", true)
+    val hasMissingMeta = missingAsset || missingTf || missingExpiry
+
+    var showManualEditor by remember(result.id, result.timestampMillis) { mutableStateOf(hasMissingMeta) }
+    var showCustomAssetInput by remember(result.id) { mutableStateOf(false) }
+    var customAssetDraft by remember(result.id) { mutableStateOf("") }
+
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = GlassSurface.copy(alpha = 0.96f),
-        border = BorderStroke(1.5.dp, signalColor.copy(alpha = 0.80f))
+        border = BorderStroke(1.5.dp, signalColor.copy(alpha = 0.85f))
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -689,16 +712,55 @@ fun FloatingSignalResultCard(
                     color = NeonCyan,
                     fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = timeFormatter.format(Date(result.timestampMillis)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = GlassSurfaceElevated,
+                        border = BorderStroke(1.dp, if (showManualEditor) NeonCyan else GlassBorder),
+                        modifier = Modifier
+                            .clickable {
+                                val next = !showManualEditor
+                                showManualEditor = next
+                                if (!next) {
+                                    showCustomAssetInput = false
+                                    onSetPanelFocusable(false)
+                                }
+                            }
+                            .testTag("toggle_manual_correction_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit chart labels manually",
+                                tint = NeonCyan,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (showManualEditor) "Hide Edit" else "Edit",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonCyan,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                    Text(
+                        text = timeFormatter.format(Date(result.timestampMillis)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp
+                    )
+                }
             }
 
-            // Read-only automatically detected chart identity + manual verification request when unreadable
+            // Read-only automatically detected chart identity FIRST
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = GlassSurfaceElevated,
@@ -712,9 +774,9 @@ fun FloatingSignalResultCard(
                     SignalMetricRow("Chart Timeframe", result.detectedTimeframeLabel)
                     SignalMetricRow("Trade Expiry", result.detectedExpiryLabel)
                     val missingMeta = listOfNotNull(
-                        if (result.assetNeedsVerification) "asset pair" else null,
-                        if (result.timeframeNeedsVerification || result.detectedTimeframeLabel.contains("UNKNOWN", true)) "chart timeframe" else null,
-                        if (result.expiryNeedsVerification || result.detectedExpiryLabel.contains("UNKNOWN", true)) "trade expiry" else null
+                        if (missingAsset) "asset pair" else null,
+                        if (missingTf) "chart timeframe" else null,
+                        if (missingExpiry) "trade expiry" else null
                     )
                     if (missingMeta.isNotEmpty()) {
                         Row(
@@ -724,7 +786,7 @@ fun FloatingSignalResultCard(
                         ) {
                             Icon(Icons.Default.WarningAmber, contentDescription = "Manual verification required", tint = SignalWaitAmber, modifier = Modifier.size(14.dp))
                             Text(
-                                text = "Verify ${missingMeta.joinToString(", ")} on chart UI",
+                                text = "Unreadable ${missingMeta.joinToString(", ")} — confirm below",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SignalWaitAmber,
                                 fontSize = 10.sp
@@ -734,7 +796,137 @@ fun FloatingSignalResultCard(
                 }
             }
 
-            // PREMIUM LARGE ANIMATED HERO SIGNAL DISPLAY (Immediately visible without VIEW ANALYSIS)
+            // Fallback-only Manual Correction (one-tap chips re-evaluate signal immediately)
+            if (showManualEditor) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = PureBlack.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("manual_correction_card")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Manual Confirm / Override (Auto-detect stays primary):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonCyan,
+                            fontSize = 10.sp
+                        )
+
+                        Text("Chart Timeframe:", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val quickTimeframes = listOf(
+                                ChartTimeframe.S15,
+                                ChartTimeframe.S30,
+                                ChartTimeframe.M1,
+                                ChartTimeframe.M5,
+                                ChartTimeframe.M15,
+                                ChartTimeframe.H1
+                            )
+                            quickTimeframes.forEach { tf ->
+                                val selected = result.timeframe == tf
+                                ManualChoiceChip(
+                                    label = tf.code,
+                                    selected = selected,
+                                    onClick = { onManualCorrection(null, tf, null) },
+                                    tag = "manual_tf_${tf.code}"
+                                )
+                            }
+                        }
+
+                        Text("Trade Expiry:", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("30s", "00:01:00", "2m", "3m", "5m").forEach { exp ->
+                                val selected = result.detectedExpiryLabel.equals(exp, ignoreCase = true)
+                                ManualChoiceChip(
+                                    label = exp,
+                                    selected = selected,
+                                    onClick = { onManualCorrection(null, null, exp) },
+                                    tag = "manual_expiry_$exp"
+                                )
+                            }
+                        }
+
+                        if (missingAsset || showCustomAssetInput || !missingTf) {
+                            Text("Currency Pair:", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("GBP/NZD", "EUR/USD", "USD/JPY", "GBP/USD", "AUD/CAD", "USD/INR (OTC)").forEach { pair ->
+                                    val selected = result.assetName.equals(pair, ignoreCase = true)
+                                    ManualChoiceChip(
+                                        label = pair,
+                                        selected = selected,
+                                        onClick = {
+                                            showCustomAssetInput = false
+                                            onSetPanelFocusable(false)
+                                            onManualCorrection(pair, null, null)
+                                        },
+                                        tag = "manual_asset_${pair.replace("/", "_").replace(" ", "_")}"
+                                    )
+                                }
+                                ManualChoiceChip(
+                                    label = if (showCustomAssetInput) "Close Custom" else "Custom Pair",
+                                    selected = showCustomAssetInput,
+                                    onClick = {
+                                        val next = !showCustomAssetInput
+                                        showCustomAssetInput = next
+                                        onSetPanelFocusable(next)
+                                    },
+                                    tag = "manual_asset_custom_toggle"
+                                )
+                            }
+                        }
+
+                        if (showCustomAssetInput) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = customAssetDraft,
+                                    onValueChange = { customAssetDraft = it.uppercase().take(18) },
+                                    placeholder = { Text("e.g. CHF/JPY", fontSize = 11.sp, color = TextMuted) },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                        focusedBorderColor = NeonCyan,
+                                        unfocusedBorderColor = GlassBorder
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag("manual_custom_asset_input")
+                                )
+                                Button(
+                                    onClick = {
+                                        if (customAssetDraft.isNotBlank()) {
+                                            onManualCorrection(customAssetDraft.trim(), null, null)
+                                            showCustomAssetInput = false
+                                            onSetPanelFocusable(false)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = PureBlack),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.height(44.dp).testTag("manual_custom_asset_apply")
+                                ) {
+                                    Text("SET", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PREMIUM LARGE ANIMATED HERO SIGNAL DISPLAY (Bright neon green UP / red DOWN / yellow WAIT / gray NO TRADE)
             HeroSignalDisplayBanner(
                 direction = result.direction,
                 strengthLabel = result.signalStrengthLabel,
@@ -742,21 +934,58 @@ fun FloatingSignalResultCard(
                 signalColor = signalColor
             )
 
-            // Final Decision Explanation directly beneath the Hero Signal Card
+            // Structured WHY UP / WHY DOWN / WHY WAIT / WHY NO TRADE breakdown directly below Hero card
+            val whyTitle = result.whyDecisionTitle.ifBlank { "WHY ${result.direction.actionTitle}?" }
             val decisionNote = result.shortDecisionReason.ifBlank { result.explanation }
-            if (decisionNote.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = signalColor.copy(alpha = 0.10f),
-                    border = BorderStroke(1.dp, signalColor.copy(alpha = 0.40f))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = signalColor.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, signalColor.copy(alpha = 0.48f))
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = decisionNote,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary,
-                        fontSize = 11.sp,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp)
+                        text = whyTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = signalColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp
                     )
+                    if (decisionNote.isNotBlank()) {
+                        Text(
+                            text = decisionNote,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (result.strongestSupportingEvidence.isNotBlank()) {
+                        Text(
+                            text = "Strongest Evidence: ${result.strongestSupportingEvidence}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalBuyGreen,
+                            fontSize = 10.sp
+                        )
+                    }
+                    if (result.biggestRisk.isNotBlank()) {
+                        Text(
+                            text = "Biggest Risk: ${result.biggestRisk}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalWaitAmber,
+                            fontSize = 10.sp
+                        )
+                    }
+                    if (result.indicatorTelemetryLine.isNotBlank()) {
+                        Text(
+                            text = result.indicatorTelemetryLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonCyan.copy(alpha = 0.90f),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.sp
+                        )
+                    }
                 }
             }
 
@@ -878,6 +1107,32 @@ fun FloatingSignalResultCard(
 }
 
 @Composable
+private fun ManualChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) NeonCyan.copy(alpha = 0.24f) else GlassSurfaceElevated,
+        border = BorderStroke(1.dp, if (selected) NeonCyan else GlassBorder),
+        modifier = Modifier
+            .clickable { onClick() }
+            .testTag(tag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) NeonCyan else TextPrimary,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
 private fun HeroSignalDisplayBanner(
     direction: SignalDirection,
     strengthLabel: String,
@@ -887,18 +1142,18 @@ private fun HeroSignalDisplayBanner(
     val infinite = rememberInfiniteTransition(label = "hero_signal_anim")
     val pulseScale by infinite.animateFloat(
         initialValue = 0.94f,
-        targetValue = 1.07f,
+        targetValue = 1.09f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
+            animation = tween(820, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "hero_pulse_scale"
     )
     val glowAlpha by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
+        initialValue = 0.55f,
+        targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = FastOutSlowInEasing),
+            animation = tween(1000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "hero_glow_alpha"
@@ -907,7 +1162,7 @@ private fun HeroSignalDisplayBanner(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
+            animation = tween(2100, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "hero_particle_phase"
@@ -924,16 +1179,23 @@ private fun HeroSignalDisplayBanner(
     }
 
     val heroSubLabel = when (direction) {
-        SignalDirection.BUY_UP -> "BULLISH INDICATOR CONFLUENCE • $signalScore/100"
-        SignalDirection.SELL_DOWN -> "BEARISH INDICATOR CONFLUENCE • $signalScore/100"
-        SignalDirection.WAIT -> "QUALITY CHECK / CONFLICT • WAIT"
+        SignalDirection.BUY_UP -> "BULLISH CONFLUENCE • SCORE $signalScore/100"
+        SignalDirection.SELL_DOWN -> "BEARISH CONFLUENCE • SCORE $signalScore/100"
+        SignalDirection.WAIT -> "WAITING FOR CLEAN EDGE • SCORE $signalScore/100"
         SignalDirection.NO_TRADE -> "CRITICAL DATA MISSING • DO NOT TRADE"
     }
 
+    val bannerBg = when (direction) {
+        SignalDirection.BUY_UP -> Color(0xFF062819)
+        SignalDirection.SELL_DOWN -> Color(0xFF2B0914)
+        SignalDirection.WAIT -> Color(0xFF251B04)
+        SignalDirection.NO_TRADE -> Color(0xFF141821)
+    }
+
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = PureBlack.copy(alpha = 0.94f),
-        border = BorderStroke(1.8.dp, signalColor.copy(alpha = glowAlpha)),
+        shape = RoundedCornerShape(18.dp),
+        color = bannerBg,
+        border = BorderStroke(2.2.dp, signalColor.copy(alpha = glowAlpha)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("hero_signal_banner")
@@ -941,7 +1203,7 @@ private fun HeroSignalDisplayBanner(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(112.dp),
+                .height(118.dp),
             contentAlignment = Alignment.Center
         ) {
             // Neon radial aura + animated particles (green rising, red falling, amber shimmer)
@@ -951,12 +1213,12 @@ private fun HeroSignalDisplayBanner(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            signalColor.copy(alpha = 0.30f * glowAlpha),
-                            signalColor.copy(alpha = 0.10f * glowAlpha),
+                            signalColor.copy(alpha = 0.42f * glowAlpha),
+                            signalColor.copy(alpha = 0.14f * glowAlpha),
                             Color.Transparent
                         ),
                         center = Offset(w * 0.5f, h * 0.5f),
-                        radius = w * 0.62f
+                        radius = w * 0.66f
                     )
                 )
 
@@ -971,19 +1233,19 @@ private fun HeroSignalDisplayBanner(
                             else -> h * localPhase
                         }
                         val px = w * xRatio + sin(localPhase * 6.28f + idx) * 8.dp.toPx()
-                        val alpha = (1f - kotlin.math.abs(localPhase - 0.5f) * 2f).coerceIn(0.15f, 0.95f)
+                        val alpha = (1f - kotlin.math.abs(localPhase - 0.5f) * 2f).coerceIn(0.18f, 0.95f)
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(signalColor.copy(alpha = alpha * 0.85f), Color.Transparent),
+                                colors = listOf(signalColor.copy(alpha = alpha * 0.92f), Color.Transparent),
                                 center = Offset(px, py),
-                                radius = 9.dp.toPx()
+                                radius = 10.dp.toPx()
                             ),
-                            radius = 9.dp.toPx(),
+                            radius = 10.dp.toPx(),
                             center = Offset(px, py)
                         )
                         drawCircle(
                             color = Color.White.copy(alpha = alpha),
-                            radius = 1.8.dp.toPx(),
+                            radius = 2.dp.toPx(),
                             center = Offset(px, py)
                         )
                     }
@@ -998,11 +1260,11 @@ private fun HeroSignalDisplayBanner(
                 horizontalArrangement = Arrangement.Center
             ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = signalColor.copy(alpha = 0.22f),
-                    border = BorderStroke(1.5.dp, signalColor.copy(alpha = glowAlpha)),
+                    shape = RoundedCornerShape(18.dp),
+                    color = signalColor.copy(alpha = 0.30f),
+                    border = BorderStroke(2.dp, signalColor.copy(alpha = glowAlpha)),
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(68.dp)
                         .graphicsLayer {
                             scaleX = pulseScale
                             scaleY = pulseScale
@@ -1012,8 +1274,8 @@ private fun HeroSignalDisplayBanner(
                         Icon(
                             imageVector = heroIcon,
                             contentDescription = strengthLabel,
-                            tint = signalColor,
-                            modifier = Modifier.size(40.dp)
+                            tint = if (direction == SignalDirection.NO_TRADE) signalColor else Color.White,
+                            modifier = Modifier.size(44.dp)
                         )
                     }
                 }
@@ -1024,9 +1286,9 @@ private fun HeroSignalDisplayBanner(
                     Text(
                         text = strengthLabel.uppercase(),
                         color = signalColor,
-                        fontSize = 28.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.2.sp
+                        letterSpacing = 1.4.sp
                     )
                     Text(
                         text = heroSubLabel,

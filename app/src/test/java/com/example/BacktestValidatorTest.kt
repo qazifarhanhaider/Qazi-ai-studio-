@@ -202,8 +202,72 @@ class BacktestValidatorTest {
 
         val falsePositiveCheck = ocr.extractExpiryFromLines(
             orderPanelLines = listOf("14:32:18"), // wall-clock time must NOT be treated as trade expiry
-            fallbackLines = emptyList()
+            fallbackLines = listOf()
         )
         assertEquals(null, falsePositiveCheck)
+
+        // Inline toolbar line containing BOTH expiry clock AND timeframe chip must extract timeframe cleanly
+        val sharedToolbarTf = ocr.extractTimeframeFromLines(
+            headerLines = listOf("GBP/NZD (OTC)", "89%"),
+            bottomLines = listOf("Time 00:01:00   M1"),
+            otherLines = emptyList()
+        )
+        assertEquals(ChartTimeframe.M1, sharedToolbarTf.first)
+        assertEquals("1m", sharedToolbarTf.second)
+
+        // Explicit Expiry phrase must NOT leak into chart timeframe
+        val expiryBlockedFromTf = ocr.extractTimeframeFromLines(
+            headerLines = listOf("EUR/USD"),
+            bottomLines = listOf("Expiry: 1m"),
+            otherLines = emptyList()
+        )
+        assertEquals(null, expiryBlockedFromTf.first)
+
+        // Newly added intervals and OCR chip normalization (MI / Ml -> M1)
+        assertEquals(ChartTimeframe.M1 to "1m", ocr.parseTimeframe("MI"))
+        assertEquals(ChartTimeframe.M1 to "1m", ocr.parseTimeframe("Ml"))
+        assertEquals(ChartTimeframe.M30 to "30m", ocr.parseTimeframe("M30"))
+        assertEquals(ChartTimeframe.S5 to "5s", ocr.parseTimeframe("5s"))
+        assertEquals(ChartTimeframe.H4 to "4h", ocr.parseTimeframe("4h"))
+    }
+
+    @Test
+    fun `controlled low-volatility trend drift stays tradable while flat dead compression blocks`() {
+        // Controlled steady bullish drift (~0.45x ATR recent range vs earlier wide swings, positive momentumRatio)
+        val driftCandles = mutableListOf<DetectedCandle>()
+        var price = 2.0800
+        for (i in 0 until 32) {
+            val step = 0.0004
+            val wick = if (i < 16) 0.8 else 0.12
+            val open = price
+            val close = price + step
+            price = close
+            driftCandles += makeCandle(i, open, close, upperExtra = wick, lowerExtra = wick)
+        }
+        val techDrift = TechnicalAnalysisEngine.buildTechnicalSnapshot(driftCandles)
+        val volDrift = TechnicalAnalysisEngine.analyzeVolatility(driftCandles, techDrift.atr14)
+        assertFalse(
+            "Controlled trend drift should not be falsely flagged dead/untradable (${volDrift.label})",
+            volDrift.isTooWeakToTrade
+        )
+
+        // Flat dead compression (horizontal micro-chop inside tight box) -> isTooWeakToTrade = true
+        val deadCandles = mutableListOf<DetectedCandle>()
+        for (i in 0 until 32) {
+            val open = 1.1500
+            val close = if (i < 22) {
+                if (i % 2 == 0) 1.1512 else 1.1488
+            } else {
+                if (i % 2 == 0) 1.15002 else 1.14998
+            }
+            val wick = if (i < 22) 0.5 else 0.15
+            deadCandles += makeCandle(i, open, close, upperExtra = wick, lowerExtra = wick)
+        }
+        val techDead = TechnicalAnalysisEngine.buildTechnicalSnapshot(deadCandles)
+        val volDead = TechnicalAnalysisEngine.analyzeVolatility(deadCandles, techDead.atr14)
+        assertTrue(
+            "Dead flat micro-compression must trigger isTooWeakToTrade (${volDead.label})",
+            volDead.isTooWeakToTrade
+        )
     }
 }

@@ -18,6 +18,7 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.domain.analysis.TradingSignalEngine
 import com.example.domain.model.AiModelProfile
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ExecutionLogItem
 import com.example.domain.model.LaserBeamIntensity
 import com.example.domain.model.ScanStage
@@ -198,6 +199,24 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     fun resetDemoScanState() {
         _demoScanState.value = DemoScanUiState.Idle
+    }
+
+    fun applyManualCorrectionInApp(
+        manualAsset: String?,
+        manualTimeframe: ChartTimeframe?,
+        manualExpiry: String?
+    ) {
+        val currentState = _demoScanState.value as? DemoScanUiState.Success ?: return
+        viewModelScope.launch {
+            val updated = signalEngine.reEvaluateWithManualCorrection(
+                previous = currentState.result,
+                context = signalEngine.latestEvaluationContext,
+                manualAsset = manualAsset,
+                manualTimeframe = manualTimeframe,
+                manualExpiry = manualExpiry
+            )
+            _demoScanState.value = DemoScanUiState.Success(updated)
+        }
     }
 
     fun selectAiModel(model: AiModelProfile) {

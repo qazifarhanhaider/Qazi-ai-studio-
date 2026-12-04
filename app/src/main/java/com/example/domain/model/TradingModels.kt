@@ -12,12 +12,19 @@ enum class SignalDirection(val label: String, val actionTitle: String) {
 
 @Serializable
 enum class ChartTimeframe(val code: String, val label: String, val seconds: Int) {
+    S5("5s", "5-second", 5),
+    S10("10s", "10-second", 10),
     S15("15s", "15-second", 15),
     S30("30s", "30-second", 30),
     M1("1m", "1-minute", 60),
+    M2("2m", "2-minute", 120),
+    M3("3m", "3-minute", 180),
     M5("5m", "5-minute", 300),
+    M10("10m", "10-minute", 600),
     M15("15m", "15-minute", 900),
-    H1("1h", "1-hour", 3600)
+    M30("30m", "30-minute", 1800),
+    H1("1h", "1-hour", 3600),
+    H4("4h", "4-hour", 14400)
 }
 
 @Serializable
@@ -256,6 +263,10 @@ data class TradingSignalResult(
     val missingIndicatorNote: String = "None",
     val supportResistanceRisk: String = "Unavailable",
     val shortDecisionReason: String = "",
+    val whyDecisionTitle: String = "",
+    val strongestSupportingEvidence: String = "",
+    val biggestRisk: String = "",
+    val indicatorTelemetryLine: String = "",
     val scoreBreakdown: List<ScoreComponent> = emptyList(),
     val supportResistanceAnalysis: SupportResistanceAnalysis = SupportResistanceAnalysis(),
     val volatilityAnalysis: VolatilityAnalysis = VolatilityAnalysis(),

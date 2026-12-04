@@ -50,6 +50,11 @@ object ChartVisionProcessor {
 
         val activeBodySpan: Int
             get() = max(bullBodySpan, bearBodySpan)
+
+        fun bodyCenterY(polarity: Int): Int =
+            if (polarity == 1 && bullMinY != Int.MAX_VALUE) (bullMinY + bullMaxY) / 2
+            else if (polarity == -1 && bearMinY != Int.MAX_VALUE) (bearMinY + bearMaxY) / 2
+            else Int.MIN_VALUE
     }
 
     private data class RawSegment(
@@ -283,25 +288,34 @@ object ChartVisionProcessor {
             bottomY = (height * 0.86f).toInt()
         }
 
-        // Check for optional RSI / MACD sub-pane inside bottom 38% of detected plot
+        // Check for optional RSI / MACD sub-pane inside bottom 35% of detected plot ONLY across a clean multi-row divider gap
         var hasIndicatorPane = false
-        val subStart = topY + ((bottomY - topY) * 0.56f).toInt()
-        val subEnd = topY + ((bottomY - topY) * 0.88f).toInt()
-        if (subEnd > subStart + 20) {
+        val subStart = topY + ((bottomY - topY) * 0.62f).toInt()
+        val subEnd = topY + ((bottomY - topY) * 0.89f).toInt()
+        if (subEnd > subStart + 24) {
+            var emptyGapRows = 0
             for (y in subStart until subEnd) {
-                if (rowCandleHits[y] == 0) {
-                    val checkBelow = min(bottomY - 2, y + 16)
-                    var belowNonBg = 0
-                    val offsetBelow = checkBelow * width
-                    for (x in sampleLeft until sampleRight step 4) {
-                        if (!isBackgroundLike(pixels[offsetBelow + x], bg)) belowNonBg++
+                if (rowCandleHits[y] <= 1) {
+                    emptyGapRows++
+                    if (emptyGapRows >= 8) {
+                        val checkBelowA = min(bottomY - 2, y + 14)
+                        val checkBelowB = min(bottomY - 2, y + 24)
+                        var belowNonBg = 0
+                        val offsetA = checkBelowA * width
+                        val offsetB = checkBelowB * width
+                        for (x in sampleLeft until sampleRight step 4) {
+                            if (!isBackgroundLike(pixels[offsetA + x], bg) || !isBackgroundLike(pixels[offsetB + x], bg)) {
+                                belowNonBg++
+                            }
+                        }
+                        if (belowNonBg in (width / 22)..(width / 7) && rowBgFrac[checkBelowA] >= 0.58f) {
+                            bottomY = (y - emptyGapRows + 2).coerceAtLeast(topY + (height * 0.45f).toInt())
+                            hasIndicatorPane = true
+                            break
+                        }
                     }
-                    // Ensure below region actually looks like an oscillator pane (thin curves on bg), NOT solid UI
-                    if (belowNonBg in (width / 24)..(width / 8) && rowBgFrac[checkBelow] >= 0.60f) {
-                        bottomY = y
-                        hasIndicatorPane = true
-                        break
-                    }
+                } else {
+                    emptyGapRows = 0
                 }
             }
         }
@@ -323,22 +337,22 @@ object ChartVisionProcessor {
             colCandleHits[x] = cHits
         }
 
-        var leftX = (width * 0.02f).toInt()
-        for (x in (width * 0.02f).toInt() until (width * 0.22f).toInt()) {
-            if (colBgFrac[x] >= 0.55f || colCandleHits[x] >= 2) {
+        var leftX = (width * 0.015f).toInt()
+        for (x in (width * 0.015f).toInt() until (width * 0.22f).toInt()) {
+            if (colBgFrac[x] >= 0.52f || colCandleHits[x] >= 2) {
                 leftX = x
                 break
             }
         }
 
-        // Right edge: stop before right-hand price scale / vertical trade panel (typically at 82%-96% of width)
-        var rightX = (width * 0.90f).toInt()
-        val rightScanStart = (width * 0.72f).toInt()
+        // Right edge: stop before right-hand price scale / vertical trade panel (typically at 80%-96% of width)
+        var rightX = (width * 0.91f).toInt()
+        val rightScanStart = (width * 0.78f).toInt()
         var solidRightStreak = 0
         for (x in rightScanStart until (width * 0.98f).toInt()) {
-            if (colBgFrac[x] < 0.48f && colCandleHits[x] <= 1) {
+            if (colBgFrac[x] < 0.42f && colCandleHits[x] <= 1) {
                 solidRightStreak++
-                if (solidRightStreak >= 8) {
+                if (solidRightStreak >= 12) {
                     rightX = (x - solidRightStreak).coerceAtLeast(rightScanStart)
                     break
                 }
@@ -347,9 +361,9 @@ object ChartVisionProcessor {
             }
         }
 
-        if ((rightX - leftX) < width * 0.40f) {
-            leftX = (width * 0.02f).toInt()
-            rightX = (width * 0.88f).toInt()
+        if ((rightX - leftX) < width * 0.45f) {
+            leftX = (width * 0.015f).toInt()
+            rightX = (width * 0.89f).toInt()
         }
 
         return PlotBoundsResult(
@@ -378,7 +392,7 @@ object ChartVisionProcessor {
         val left = plotRect.left
         val right = plotRect.right
 
-        // Step A: Scan each column for contiguous vertical body runs (ignoring 1-2px horizontal MA/price lines!)
+        // Step A: Scan each column for contiguous vertical body runs (isolating primary candle body from disconnected 1-2px horizontal MA/price lines)
         val colList = ArrayList<ColAnalysis>((right - left).coerceAtLeast(1))
         for (x in left until right) {
             var bullSpan = 0
@@ -392,31 +406,39 @@ object ChartVisionProcessor {
 
             var curPolarity = 0
             var curRun = 0
+            var curStartY = 0
+            var curEndY = 0
             var gapTolerance = 0
+
+            fun commitRun() {
+                if (curPolarity == 1 && curRun > bullSpan) {
+                    bullSpan = curRun
+                    bullMinY = curStartY
+                    bullMaxY = curEndY
+                } else if (curPolarity == -1 && curRun > bearSpan) {
+                    bearSpan = curRun
+                    bearMinY = curStartY
+                    bearMaxY = curEndY
+                }
+            }
 
             for (y in safeTop until safeBottom) {
                 val c = pixels[y * imgWidth + x]
                 val pol = classifyCandlePixel(c, bg)
-                if (pol == 1) {
-                    bullHits++
-                    if (y < bullMinY) bullMinY = y
-                    if (y > bullMaxY) bullMaxY = y
-                } else if (pol == -1) {
-                    bearHits++
-                    if (y < bearMinY) bearMinY = y
-                    if (y > bearMaxY) bearMaxY = y
-                }
+                if (pol == 1) bullHits++ else if (pol == -1) bearHits++
 
                 when {
                     pol != 0 && pol == curPolarity -> {
                         curRun += 1 + gapTolerance
+                        curEndY = y
                         gapTolerance = 0
                     }
                     pol != 0 -> {
-                        if (curPolarity == 1 && curRun > bullSpan) bullSpan = curRun
-                        if (curPolarity == -1 && curRun > bearSpan) bearSpan = curRun
+                        commitRun()
                         curPolarity = pol
                         curRun = 1
+                        curStartY = y
+                        curEndY = y
                         gapTolerance = 0
                     }
                     curPolarity != 0 && gapTolerance == 0 -> {
@@ -424,16 +446,14 @@ object ChartVisionProcessor {
                         gapTolerance = 1
                     }
                     else -> {
-                        if (curPolarity == 1 && curRun > bullSpan) bullSpan = curRun
-                        if (curPolarity == -1 && curRun > bearSpan) bearSpan = curRun
+                        commitRun()
                         curPolarity = 0
                         curRun = 0
                         gapTolerance = 0
                     }
                 }
             }
-            if (curPolarity == 1 && curRun > bullSpan) bullSpan = curRun
-            if (curPolarity == -1 && curRun > bearSpan) bearSpan = curRun
+            commitRun()
 
             colList.add(
                 ColAnalysis(
@@ -450,7 +470,7 @@ object ChartVisionProcessor {
             )
         }
 
-        // Step B: Segment columns into individual candle candidates; ALWAYS break on color flip or clear gap
+        // Step B: Segment columns into individual candle candidates; ALWAYS break on color flip or background gap
         val initialSegments = mutableListOf<RawSegment>()
         var segStartIdx = -1
         var segPol = 0
@@ -468,7 +488,6 @@ object ChartVisionProcessor {
                     segPol = pol
                     lastActiveIdx = i
                 } else if (pol != segPol) {
-                    // Polarity flip: close previous candle immediately (never merge green + red!)
                     initialSegments.add(RawSegment(segStartIdx, lastActiveIdx, segPol))
                     segStartIdx = i
                     segPol = pol
@@ -477,7 +496,6 @@ object ChartVisionProcessor {
                     lastActiveIdx = i
                 }
             } else if (segStartIdx != -1) {
-                // Allow at most 1px interior hollow-candle gap ONLY if adjacent column continues same color at similar Y
                 val nextCol = colList.getOrNull(i + 1)
                 val sameHollowContinuation = nextCol != null &&
                     nextCol.dominantPolarity == segPol &&
@@ -494,12 +512,12 @@ object ChartVisionProcessor {
             initialSegments.add(RawSegment(segStartIdx, lastActiveIdx, segPol))
         }
 
-        // Step C: Reject huge uniform UI button blobs & estimate median true-body width (ignoring 1-2px wick slivers)
+        // Step C: Reject huge uniform UI button blobs & horizontal flat MA lines; estimate median candle width
         val plotWidth = (right - left).coerceAtLeast(1)
         val bodyRepresentativeWidths = initialSegments
             .filter { seg ->
                 val maxBodyInSeg = (seg.startX..seg.endX).maxOfOrNull { colList[it].activeBodySpan } ?: 0
-                seg.width in 3..42 && maxBodyInSeg >= 3
+                seg.width in 2..42 && maxBodyInSeg >= 3
             }
             .map { it.width }
             .sorted()
@@ -509,32 +527,36 @@ object ChartVisionProcessor {
             initialSegments.map { it.width }.filter { it in 2..42 }.sorted()
         }
         val medianCandleWidth = if (compactWidths.isNotEmpty()) {
-            compactWidths[compactWidths.size / 2].coerceAtLeast(4)
+            compactWidths[compactWidths.size / 2].coerceAtLeast(3)
         } else {
-            8
+            6
         }
 
-        val maxSingleBlobWidth = max(48, (plotWidth * 0.11f).toInt())
+        val maxSingleBlobWidth = max(44, (plotWidth * 0.11f).toInt())
         val filteredSegments = initialSegments.filter { seg ->
             if (seg.width < 2) return@filter false
-            // Exclude thin 1-2px horizontal/noise specks that have neither real height nor width
             val maxBody = (seg.startX..seg.endX).maxOfOrNull { colList[it].activeBodySpan } ?: 0
             val totalHits = (seg.startX..seg.endX).sumOf { colList[it].bullTotalHits + colList[it].bearTotalHits }
-            if (maxBody < 2 && totalHits < 6) return@filter false
+            if (maxBody < 2 && totalHits < 5) return@filter false
+
+            val tops = (seg.startX..seg.endX).map { idx ->
+                val c = colList[idx]
+                if (seg.polarity == 1) c.bullMinY else c.bearMinY
+            }.filter { it != Int.MAX_VALUE }
+            val bots = (seg.startX..seg.endX).map { idx ->
+                val c = colList[idx]
+                if (seg.polarity == 1) c.bullMaxY else c.bearMaxY
+            }.filter { it != Int.MIN_VALUE }
+            if (tops.isEmpty() || bots.isEmpty()) return@filter false
+            val topVariance = tops.max() - tops.min()
+            val botVariance = bots.max() - bots.min()
+
+            // Exclude thin 1-2px horizontal MA/entry line fragments spanning wider than a real candle
+            if (maxBody <= 2 && seg.width >= max(10, medianCandleWidth * 2) && topVariance <= 2 && botVariance <= 2) {
+                return@filter false
+            }
 
             if (seg.width > maxSingleBlobWidth) {
-                // Check if this wide blob has flat top/bottom edges (UI banner/button) vs multi-candle band
-                val tops = (seg.startX..seg.endX).map { idx ->
-                    val c = colList[idx]
-                    if (seg.polarity == 1) c.bullMinY else c.bearMinY
-                }.filter { it != Int.MAX_VALUE }
-                val bots = (seg.startX..seg.endX).map { idx ->
-                    val c = colList[idx]
-                    if (seg.polarity == 1) c.bullMaxY else c.bearMaxY
-                }.filter { it != Int.MIN_VALUE }
-                if (tops.isEmpty() || bots.isEmpty()) return@filter false
-                val topVariance = (tops.max() - tops.min())
-                val botVariance = (bots.max() - bots.min())
                 // Solid flat rectangle spanning >11% of plot width is a UI button, not candlesticks
                 if (topVariance <= 3 && botVariance <= 3) return@filter false
             }
@@ -543,16 +565,21 @@ object ChartVisionProcessor {
 
         // Step D: Estimate inter-candle pitch from isolated single candles, then split only true merged multi-candle clusters
         val isolatedCenters = filteredSegments
-            .filter { it.width <= (medianCandleWidth * 1.55f).roundToInt().coerceAtLeast(6) }
+            .filter { it.width <= (medianCandleWidth * 1.50f).roundToInt().coerceAtLeast(5) }
             .map { it.centerX }
-        val diffs = isolatedCenters.zipWithNext().map { it.second - it.first }.filter { it in (medianCandleWidth + 1)..90 }.sorted()
+        val maxReasonablePitch = max(24, (medianCandleWidth * 2.5f).roundToInt())
+        val diffs = isolatedCenters.zipWithNext()
+            .map { it.second - it.first }
+            .filter { it in (medianCandleWidth + 1)..maxReasonablePitch }
+            .sorted()
         val estimatedPitch = if (diffs.isNotEmpty()) {
             diffs[diffs.size / 2]
         } else {
-            (medianCandleWidth + max(2, medianCandleWidth / 3)).coerceAtLeast(6)
+            (medianCandleWidth + max(2, medianCandleWidth / 2)).coerceAtLeast(5)
         }
 
-        val splitThreshold = max(max(14, (medianCandleWidth * 1.85f).roundToInt()), (estimatedPitch * 1.35f).roundToInt())
+        val boundedPitch = min(estimatedPitch, max(16, (medianCandleWidth * 2.2f).roundToInt()))
+        val splitThreshold = max(max(11, (medianCandleWidth * 1.75f).roundToInt()), (boundedPitch * 1.30f).roundToInt())
         val splitSegments = mutableListOf<RawSegment>()
         for (seg in filteredSegments) {
             if (seg.width <= splitThreshold) {
@@ -562,14 +589,14 @@ object ChartVisionProcessor {
             }
         }
 
-        // Step E: Sort strictly left-to-right and deduplicate fragmented slivers belonging to the same candle
+        // Step E: Sort strictly left-to-right and deduplicate ONLY contiguous touching slivers belonging to the same candle
         val sortedSegments = splitSegments.sortedBy { it.centerX }
-        val minCenterSpacing = max(3, min((estimatedPitch * 0.55f).roundToInt(), (medianCandleWidth * 0.85f).roundToInt()))
+        val minFragCenterSpacing = max(2, (medianCandleWidth * 0.55f).roundToInt())
         val dedupedSegments = mutableListOf<RawSegment>()
         for (seg in sortedSegments) {
             val prev = dedupedSegments.lastOrNull()
-            if (prev != null && prev.polarity == seg.polarity && (seg.centerX - prev.centerX) < minCenterSpacing) {
-                // Merge fragments that lie within a single candle width rather than double counting
+            val noRealBgGap = prev != null && (seg.startX - prev.endX) <= 1
+            if (prev != null && noRealBgGap && prev.polarity == seg.polarity && (seg.centerX - prev.centerX) < minFragCenterSpacing) {
                 dedupedSegments[dedupedSegments.lastIndex] = RawSegment(
                     startX = min(prev.startX, seg.startX),
                     endX = max(prev.endX, seg.endX),
@@ -600,7 +627,7 @@ object ChartVisionProcessor {
 
             val rawTopY = segCols.minOf { if (isBullish) it.bullMinY else it.bearMinY }
             val rawBotY = segCols.maxOf { if (isBullish) it.bullMaxY else it.bearMaxY }
-            if (rawTopY == Int.MAX_VALUE || rawBotY == Int.MIN_VALUE || rawTopY >= rawBotY) continue
+            if (rawTopY == Int.MAX_VALUE || rawBotY == Int.MIN_VALUE || rawTopY > rawBotY) continue
 
             // Find dense body rows (>= 45% of segment width)
             val bodyThreshold = max(1, (segCols.size * 0.45f).toInt())
@@ -704,20 +731,24 @@ object ChartVisionProcessor {
         medianWidth: Int
     ): List<RawSegment> {
         val result = mutableListOf<RawSegment>()
-        val stepHint = estimatedPitch.coerceAtLeast(max(5, medianWidth + 2))
+        val stepHint = estimatedPitch.coerceAtLeast(max(4, medianWidth + 1))
         val spans = (seg.startX..seg.endX).map { colList[it].activeBodySpan }
         val maxSpan = spans.maxOrNull() ?: 1
 
         var curStart = seg.startX
-        var x = seg.startX + max(3, (medianWidth * 0.7f).roundToInt())
+        var x = seg.startX + max(2, (medianWidth * 0.65f).roundToInt())
         while (x <= seg.endX - 2) {
             val curSpan = colList[x].activeBodySpan
             val prevSpan = colList[x - 1].activeBodySpan
             val nextSpan = colList[x + 1].activeBodySpan
-            val isTrueNeck = curSpan <= prevSpan && curSpan <= nextSpan && curSpan <= max(2, (maxSpan * 0.35f).roundToInt())
-            val reachedMultiPitch = (x - curStart + 1) >= (stepHint + max(3, medianWidth / 2))
+            val curMid = colList[x].bodyCenterY(seg.polarity)
+            val prevMid = colList[x - 1].bodyCenterY(seg.polarity)
+            val diagonalStepSplit = curMid != Int.MIN_VALUE && prevMid != Int.MIN_VALUE &&
+                abs(curMid - prevMid) >= 4 && curSpan <= max(3, (maxSpan * 0.65f).roundToInt())
+            val isTrueNeck = curSpan <= prevSpan && curSpan <= nextSpan && curSpan <= max(2, (maxSpan * 0.50f).roundToInt())
+            val reachedMultiPitch = (x - curStart + 1) >= (stepHint + max(2, medianWidth / 3))
 
-            if (isTrueNeck || reachedMultiPitch) {
+            if (isTrueNeck || diagonalStepSplit || reachedMultiPitch) {
                 val searchL = max(curStart + max(2, medianWidth / 2), x - 2)
                 val searchR = min(seg.endX - 2, x + 2)
                 if (searchL <= searchR) {
@@ -733,7 +764,7 @@ object ChartVisionProcessor {
                     if (bestSplit - curStart >= max(2, medianWidth / 2)) {
                         result.add(RawSegment(curStart, bestSplit - 1, seg.polarity))
                         curStart = bestSplit + 1
-                        x = curStart + max(3, (medianWidth * 0.7f).roundToInt())
+                        x = curStart + max(2, (medianWidth * 0.65f).roundToInt())
                         continue
                     }
                 }

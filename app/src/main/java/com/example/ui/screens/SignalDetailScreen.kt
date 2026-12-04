@@ -155,9 +155,23 @@ fun SignalDetailScreen(
                         )
                         DetailLine("S/R Risk", signal.supportResistanceRisk)
                         DetailLine("Volatility Analysis", signal.volatilityAnalysis.label)
-                        if (signal.shortDecisionReason.isNotBlank()) {
+                        if (signal.shortDecisionReason.isNotBlank() || signal.whyDecisionTitle.isNotBlank()) {
                             HorizontalDivider(color = GlassBorder)
-                            Text(signal.shortDecisionReason, style = MaterialTheme.typography.bodyMedium, color = sigColor)
+                            if (signal.whyDecisionTitle.isNotBlank()) {
+                                Text(signal.whyDecisionTitle, style = MaterialTheme.typography.labelLarge, color = sigColor, fontWeight = FontWeight.Bold)
+                            }
+                            if (signal.shortDecisionReason.isNotBlank()) {
+                                Text(signal.shortDecisionReason, style = MaterialTheme.typography.bodyMedium, color = sigColor)
+                            }
+                            if (signal.strongestSupportingEvidence.isNotBlank()) {
+                                Text("Strongest Evidence: ${signal.strongestSupportingEvidence}", style = MaterialTheme.typography.bodyMedium, color = SignalBuyGreen)
+                            }
+                            if (signal.biggestRisk.isNotBlank()) {
+                                Text("Biggest Risk: ${signal.biggestRisk}", style = MaterialTheme.typography.bodyMedium, color = SignalWaitAmber)
+                            }
+                            if (signal.indicatorTelemetryLine.isNotBlank()) {
+                                Text(signal.indicatorTelemetryLine, style = MaterialTheme.typography.labelSmall, color = NeonCyan, fontFamily = JetBrainsMonoFamily)
+                            }
                         }
                         HorizontalDivider(color = GlassBorder)
                         signal.scoreBreakdown.forEach { comp ->
@@ -186,13 +200,17 @@ fun SignalDetailScreen(
                     DetailSectionCard("Support & Resistance (ATR-Normalized)") {
                         DetailLine(
                             "Distance to Resistance",
-                            sr.distanceToResistanceAtr?.let { "${String.format("%.2fx", it)} ATR (${String.format("%.5f", sr.distanceToResistance ?: 0.0)})" }
-                                ?: "Clear above price"
+                            sr.distanceToResistanceAtr?.let { atrDist ->
+                                val atrTxt = if (atrDist in 1e-6..0.009) "<0.01x" else String.format("%.2fx", atrDist)
+                                "$atrTxt ATR (${String.format("%.5f", sr.distanceToResistance ?: 0.0)})"
+                            } ?: "Clear above price"
                         )
                         DetailLine(
                             "Distance to Support",
-                            sr.distanceToSupportAtr?.let { "${String.format("%.2fx", it)} ATR (${String.format("%.5f", sr.distanceToSupport ?: 0.0)})" }
-                                ?: "Clear below price"
+                            sr.distanceToSupportAtr?.let { atrDist ->
+                                val atrTxt = if (atrDist in 1e-6..0.009) "<0.01x" else String.format("%.2fx", atrDist)
+                                "$atrTxt ATR (${String.format("%.5f", sr.distanceToSupport ?: 0.0)})"
+                            } ?: "Clear below price"
                         )
                         DetailLine("Recent Rejection", sr.recentRejection)
                         DetailLine("Breakout / Retest", "${sr.breakoutStatus}${if (sr.retestConfirmed) " (Retest Confirmed)" else ""}")

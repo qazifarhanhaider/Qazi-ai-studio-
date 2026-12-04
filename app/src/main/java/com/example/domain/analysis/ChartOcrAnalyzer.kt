@@ -59,6 +59,19 @@ open class ChartOcrAnalyzer {
             upscaleAndContrast = true
         ) { err -> if (capturedError == null) capturedError = err }
 
+        // Region 1b: Tight 2.5x upscaled top-left badge crop (reads tiny M1 / 1m / 5m pills next to pair dropdowns)
+        val topLeftTop = (h * 0.04f).toInt().coerceIn(0, h - 1)
+        val topLeftH = (h * 0.26f).toInt().coerceIn(min(24, h - topLeftTop), h - topLeftTop)
+        val topLeftChipLines = runOcrOnCrop(
+            source = bitmap,
+            left = 0,
+            top = topLeftTop,
+            cropW = (w * 0.56f).toInt().coerceIn(16, w),
+            cropH = topLeftH,
+            upscaleAndContrast = true,
+            scaleFactor = 2.5f
+        ) { err -> if (capturedError == null) capturedError = err }
+
         // Region 2: Bottom chart/trade strip (Timeframe switcher + Trade Expiry / Buy-Sell panel)
         val bottomTop = (h * 0.64f).toInt().coerceIn(0, h - 1)
         val bottomLines = runOcrOnCrop(
@@ -71,14 +84,15 @@ open class ChartOcrAnalyzer {
         ) { err -> if (capturedError == null) capturedError = err }
 
         // Region 2b: Mid-to-bottom left toolbar strip (catches portrait M1/1m/5m selector chips below chart)
-        val bottomLeftTop = (h * 0.46f).toInt().coerceIn(0, h - 1)
+        val bottomLeftTop = (h * 0.44f).toInt().coerceIn(0, h - 1)
         val bottomLeftLines = runOcrOnCrop(
             source = bitmap,
             left = 0,
             top = bottomLeftTop,
-            cropW = (w * 0.52f).toInt().coerceIn(16, w),
-            cropH = (h * 0.48f).toInt().coerceIn(16, h - bottomLeftTop),
-            upscaleAndContrast = true
+            cropW = (w * 0.54f).toInt().coerceIn(16, w),
+            cropH = (h * 0.50f).toInt().coerceIn(16, h - bottomLeftTop),
+            upscaleAndContrast = true,
+            scaleFactor = 2.5f
         ) { err -> if (capturedError == null) capturedError = err }
 
         // Region 3: Right price-axis & order panel strip (Price scale ticks, current price, landscape expiry)
@@ -97,7 +111,6 @@ open class ChartOcrAnalyzer {
         // Region 4: Full frame OCR (catches center overlays, indicator titles, countdown)
         var fullText = recognizeText(bitmap) { err -> if (capturedError == null) capturedError = err }
         if (fullText.isBlank() && headerLines.isEmpty() && bottomLines.isEmpty()) {
-            // Retry full frame upscaled + contrast boosted if initial OCR returned nothing
             val boosted = enhanceForOcr(bitmap)
             try {
                 fullText = recognizeText(boosted) { err -> if (capturedError == null) capturedError = err }
@@ -107,22 +120,50 @@ open class ChartOcrAnalyzer {
         }
 
         val fullLines = fullText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val allLines = (headerLines + bottomLeftLines + bottomLines + rightLines + fullLines).distinct()
+
+        // 2. Separate Chart Timeframe vs Trade Expiry cleanly
+        var (detectedTimeframe, detectedTimeframeLabel) = extractTimeframeFromLines(
+            headerLines = topLeftChipLines + headerLines,
+            bottomLines = bottomLeftLines + bottomLines,
+            otherLines = fullLines + rightLines
+        )
+
+        // Region 5 (lazy fallback): High-contrast grayscale left toolbar rail scan when timeframe is still null
+        val leftRailLines = if (detectedTimeframe == null) {
+            val railTop = (h * 0.15f).toInt().coerceIn(0, h - 1)
+            runOcrOnCrop(
+                source = bitmap,
+                left = 0,
+                top = railTop,
+                cropW = (w * 0.38f).toInt().coerceIn(16, w),
+                cropH = (h * 0.75f).toInt().coerceIn(16, h - railTop),
+                upscaleAndContrast = true,
+                scaleFactor = 2.6f,
+                grayscaleHighContrast = true
+            ) { err -> if (capturedError == null) capturedError = err }
+        } else {
+            emptyList()
+        }
+
+        if (detectedTimeframe == null && leftRailLines.isNotEmpty()) {
+            val fallbackTf = extractTimeframeFromLines(
+                headerLines = leftRailLines,
+                bottomLines = emptyList(),
+                otherLines = emptyList()
+            )
+            detectedTimeframe = fallbackTf.first
+            detectedTimeframeLabel = fallbackTf.second
+        }
+
+        val allLines = (topLeftChipLines + headerLines + bottomLeftLines + bottomLines + rightLines + fullLines + leftRailLines).distinct()
 
         if (allLines.isEmpty()) {
             return OcrChartExtraction(ocrError = capturedError)
         }
 
         // 1. Asset detection (prefer top header, then bottom/full)
-        val headerAsset = headerLines.firstNotNullOfOrNull { parseAssetPair(it) }
+        val headerAsset = (topLeftChipLines + headerLines).firstNotNullOfOrNull { parseAssetPair(it) }
         val anyAsset = headerAsset ?: allLines.firstNotNullOfOrNull { parseAssetPair(it) }
-
-        // 2. Separate Chart Timeframe vs Trade Expiry cleanly
-        val (detectedTimeframe, detectedTimeframeLabel) = extractTimeframeFromLines(
-            headerLines = headerLines,
-            bottomLines = bottomLeftLines + bottomLines,
-            otherLines = fullLines + rightLines
-        )
 
         val detectedExpiryLabel = extractExpiryFromLines(
             orderPanelLines = bottomLines + rightLines,
@@ -186,11 +227,13 @@ open class ChartOcrAnalyzer {
         cropW: Int,
         cropH: Int,
         upscaleAndContrast: Boolean,
+        scaleFactor: Float? = null,
+        grayscaleHighContrast: Boolean = false,
         onError: (String) -> Unit
     ): List<String> {
         if (cropW < 16 || cropH < 16) return emptyList()
         val crop = Bitmap.createBitmap(source, left, top, cropW, cropH)
-        val target = if (upscaleAndContrast) enhanceForOcr(crop) else crop
+        val target = if (upscaleAndContrast) enhanceForOcr(crop, scaleFactor, grayscaleHighContrast) else crop
         return try {
             val text = recognizeText(target, onError)
             text.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -200,24 +243,34 @@ open class ChartOcrAnalyzer {
         }
     }
 
-    private fun enhanceForOcr(src: Bitmap): Bitmap {
-        val scale = if (src.width < 950) 2f else 1.5f
-        val outW = min(2200, (src.width * scale).toInt().coerceAtLeast(src.width))
-        val outH = min(2200, (src.height * scale).toInt().coerceAtLeast(src.height))
+    private fun enhanceForOcr(
+        src: Bitmap,
+        scaleFactor: Float? = null,
+        grayscaleHighContrast: Boolean = false
+    ): Bitmap {
+        val scale = scaleFactor ?: if (src.width < 950) 2.2f else 1.5f
+        val outW = min(2400, (src.width * scale).toInt().coerceAtLeast(src.width))
+        val outH = min(2400, (src.height * scale).toInt().coerceAtLeast(src.height))
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        // Mild contrast boost helps ML Kit read gray/cyan UI badges on pure black/slate chart themes
-        val contrast = 1.32f
+        val contrast = if (grayscaleHighContrast) 1.62f else 1.35f
         val translate = (-0.5f * contrast + 0.5f) * 255f
-        val cm = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, translate,
-                0f, contrast, 0f, 0f, translate,
-                0f, 0f, contrast, 0f, translate,
-                0f, 0f, 0f, 1f, 0f
+        val cm = ColorMatrix().apply {
+            if (grayscaleHighContrast) {
+                setSaturation(0f)
+            }
+            postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, translate,
+                        0f, contrast, 0f, 0f, translate,
+                        0f, 0f, contrast, 0f, translate,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
             )
-        )
+        }
         paint.colorFilter = ColorMatrixColorFilter(cm)
         val matrix = android.graphics.Matrix().apply {
             setScale(outW.toFloat() / src.width.toFloat(), outH.toFloat() / src.height.toFloat())
@@ -231,20 +284,36 @@ open class ChartOcrAnalyzer {
         bottomLines: List<String>,
         otherLines: List<String>
     ): Pair<ChartTimeframe?, String?> {
-        // Priority: chart header / bottom timeframe toolbar, checking single lines then adjacent label+value pairs
+        // Strip inline expiry phrases & HH:MM:SS clocks so a shared toolbar row like "Time 00:01:00  M1" still yields M1
+        val expiryPhraseRegex = Regex(
+            """\b(?:EXP(?:IRY|IRATION)?|DURATION|CLOSING|TRADE\s+TIME)\s*[:=\-]?\s*(?:\d{1,2}:\d{2}(?::\d{2})?|\d{1,3}\s*(?:S|SEC|SECS|M|MIN|MINS|H|HR))?\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val hhmmssRegex = Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")
+
         val candidates = listOf(headerLines, bottomLines, otherLines)
         for (group in candidates) {
             for (i in group.indices) {
                 val line = group[i]
                 val upper = line.uppercase()
-                if (isExpiryKeywordLine(upper)) continue
 
-                parseTimeframe(line)?.let { (tf, label) ->
-                    return tf to label
+                // Remove explicit expiry portions, then test remaining tokens on this line
+                val scrubbed = line
+                    .replace(expiryPhraseRegex, " ")
+                    .replace(hhmmssRegex, " ")
+                    .trim()
+
+                if (scrubbed.isNotEmpty()) {
+                    val onlyTimeWord = isExpiryKeywordLine(upper) && scrubbed.equals("TIME", ignoreCase = true)
+                    if (!onlyTimeWord) {
+                        parseTimeframe(scrubbed)?.let { (tf, label) ->
+                            return tf to label
+                        }
+                    }
                 }
 
-                // Multi-line label + value, e.g. "Timeframe" followed by "1m"
-                if ("TIMEFRAME" in upper || "CHART" in upper || "CANDLE" in upper || "PERIOD" in upper || "INTERVAL" in upper) {
+                // Multi-line label + value, e.g. "Timeframe" followed by "1m" or "M1"
+                if ("TIMEFRAME" in upper || "CHART" in upper || "CANDLE" in upper || "PERIOD" in upper || "INTERVAL" in upper || "TF" == upper.trim()) {
                     val nextLine = group.getOrNull(i + 1)
                     if (nextLine != null && !isExpiryKeywordLine(nextLine.uppercase())) {
                         parseTimeframe(nextLine)?.let { (tf, label) ->
@@ -364,24 +433,47 @@ open class ChartOcrAnalyzer {
         val cleaned = line.lowercase()
             .replace("▾", "")
             .replace("▼", "")
+            .replace("⌄", "")
             .replace("•", " ")
             .replace("|", " ")
+            .replace(",", " ")
             .trim()
 
-        // Match exact UI timeframe tokens (including dropdown suffixes like "1mv", "m1>", "01m", spaced "1 m")
+        // Normalize common OCR chip confusions ONLY on isolated short tokens (e.g. "MI", "Ml", "M!", "M 1")
+        val normalized = if (cleaned.matches(Regex("""^m\s*[il!|]$"""))) {
+            "m1"
+        } else {
+            cleaned.replace(Regex("""\bm\s*[il!|]\b"""), "m1")
+        }
+
+        // Match exact UI timeframe tokens (including dropdown suffixes like "1mv", "m1>", "01m", spaced "1 m", M30, S5, H4)
         return when {
-            Regex("""(?:^|[\s:/\[|(])(15\s*s|s\s*15|15\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(0?5\s*s|s\s*0?5|5\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.S5 to "5s"
+            Regex("""(?:^|[\s:/\[|(])(10\s*s|s\s*10|10\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.S10 to "10s"
+            Regex("""(?:^|[\s:/\[|(])(15\s*s|s\s*15|15\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
                 ChartTimeframe.S15 to "15s"
-            Regex("""(?:^|[\s:/\[|(])(30\s*s|s\s*30|30\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(30\s*s|s\s*30|30\s*sec(?:s|onds?)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
                 ChartTimeframe.S30 to "30s"
-            Regex("""(?:^|[\s:/\[|(])(0?1\s*m|m\s*0?1|1\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(0?1\s*m|m\s*0?1|1\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
                 ChartTimeframe.M1 to "1m"
-            Regex("""(?:^|[\s:/\[|(])(0?5\s*m|m\s*0?5|5\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(0?2\s*m|m\s*0?2|2\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.M2 to "2m"
+            Regex("""(?:^|[\s:/\[|(])(0?3\s*m|m\s*0?3|3\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.M3 to "3m"
+            Regex("""(?:^|[\s:/\[|(])(0?5\s*m|m\s*0?5|5\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
                 ChartTimeframe.M5 to "5m"
-            Regex("""(?:^|[\s:/\[|(])(15\s*m|m\s*15|15\s*min(?:ute|s)?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(10\s*m|m\s*10|10\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.M10 to "10m"
+            Regex("""(?:^|[\s:/\[|(])(15\s*m|m\s*15|15\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
                 ChartTimeframe.M15 to "15m"
-            Regex("""(?:^|[\s:/\[|(])(0?1\s*h|h\s*0?1|1\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.,])""").containsMatchIn(cleaned) ->
+            Regex("""(?:^|[\s:/\[|(])(30\s*m|m\s*30|30\s*min(?:ute|s)?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.M30 to "30m"
+            Regex("""(?:^|[\s:/\[|(])(0?1\s*h|h\s*0?1|1\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
                 ChartTimeframe.H1 to "1h"
+            Regex("""(?:^|[\s:/\[|(])(0?4\s*h|h\s*0?4|4\s*(?:hr|hour)s?)(?:$|[\s\]|)>v.])""").containsMatchIn(normalized) ->
+                ChartTimeframe.H4 to "4h"
             else -> null
         }
     }

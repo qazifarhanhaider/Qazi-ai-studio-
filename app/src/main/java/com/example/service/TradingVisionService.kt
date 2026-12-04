@@ -44,6 +44,7 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.domain.analysis.ChartOcrAnalyzer
 import com.example.domain.analysis.TradingSignalEngine
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ScanStage
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
@@ -436,13 +437,23 @@ class TradingVisionService : Service() {
                     onStopService = { stopSelfCleanly() },
                     onViewDetails = { signalId ->
                         SessionCoordinator.requestOpenSignalDetail(signalId)
+                        updatePanelFocusability(false)
                         minimizePanel()
                         val openAppIntent = Intent(this@TradingVisionService, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                         }
                         startActivity(openAppIntent)
                     },
-                    onDismissResultOk = { minimizePanel() }
+                    onDismissResultOk = {
+                        updatePanelFocusability(false)
+                        minimizePanel()
+                    },
+                    onManualCorrection = { asset, tf, expiry ->
+                        applyManualCorrection(asset, tf, expiry)
+                    },
+                    onSetPanelFocusable = { focusable ->
+                        updatePanelFocusability(focusable)
+                    }
                 )
             }
         }
@@ -456,8 +467,41 @@ class TradingVisionService : Service() {
     }
 
     private fun minimizePanel() {
+        updatePanelFocusability(false)
         panelView?.visibility = View.GONE
         SessionCoordinator.setPanelOpen(false)
+    }
+
+    private fun updatePanelFocusability(focusable: Boolean) {
+        val params = panelLayoutParams ?: return
+        val view = panelView ?: return
+        val targetFlags = if (focusable) {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        if (params.flags != targetFlags) {
+            params.flags = targetFlags
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+    }
+
+    private fun applyManualCorrection(
+        manualAsset: String?,
+        manualTimeframe: ChartTimeframe?,
+        manualExpiry: String?
+    ) {
+        val current = SessionCoordinator.latestResult.value ?: return
+        serviceScope.launch {
+            val updated = signalEngine.reEvaluateWithManualCorrection(
+                previous = current,
+                context = signalEngine.latestEvaluationContext,
+                manualAsset = manualAsset,
+                manualTimeframe = manualTimeframe,
+                manualExpiry = manualExpiry
+            )
+            SessionCoordinator.setLatestResult(updated)
+        }
     }
 
     private fun detachPanelOverlay() {

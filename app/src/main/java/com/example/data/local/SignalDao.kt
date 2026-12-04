@@ -23,6 +23,19 @@ interface SignalDao {
     @Query("UPDATE signal_history SET backtestOutcome = :outcome, payloadJson = :payloadJson WHERE id = :id")
     suspend fun updateOutcomeAndPayload(id: Long, outcome: String, payloadJson: String)
 
+    @Query(
+        "UPDATE signal_history SET assetName = :assetName, timeframeCode = :timeframeCode, " +
+            "directionName = :directionName, explanation = :explanation, payloadJson = :payloadJson WHERE id = :id"
+    )
+    suspend fun updateFullSignal(
+        id: Long,
+        assetName: String,
+        timeframeCode: String,
+        directionName: String,
+        explanation: String,
+        payloadJson: String
+    )
+
     @Query("SELECT COUNT(*) FROM signal_history WHERE directionName = :direction AND backtestOutcome IN ('WIN', 'LOSS')")
     suspend fun countEvaluatedByDirection(direction: String): Int
 

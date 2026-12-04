@@ -2,17 +2,25 @@ package com.example
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.SignalRepository
+import com.example.data.local.TradingVisionDatabase
 import com.example.domain.analysis.ChartVisionProcessor
+import com.example.domain.analysis.LastScanEvaluationContext
 import com.example.domain.analysis.SignalPerformanceTracker
 import com.example.domain.analysis.TechnicalAnalysisEngine
+import com.example.domain.analysis.TradingSignalEngine
 import com.example.domain.model.CandlePattern
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DetectedCandle
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TechnicalSnapshot
 import com.example.domain.model.TradingSignalResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -111,14 +119,15 @@ class SignalEngineBacktestSuiteTest {
             assertEquals("Scenario bull #$i expected BUY_UP", SignalDirection.BUY_UP, res.direction)
             assertTrue("Scenario bull #$i expected score >= 65, got ${res.signalScore}", res.signalScore >= 65)
             assertTrue("Expected breakdown for bull #$i", res.scoreBreakdown.isNotEmpty())
+            assertEquals("WHY UP?", res.whyDecisionTitle)
+            assertTrue(res.strongestSupportingEvidence.isNotBlank())
+            assertTrue(res.indicatorTelemetryLine.isNotBlank())
             scenarioCount++
         }
 
         // 26..45: 20 Bullish + Conflicting Mild Negative MACD / Neutral RSI 54.4 scenarios -> MUST return UP (not automatic WAIT)
         for (i in 1..20) {
-            // Build sustained bullish EMA stack, pullback dip causing negative MACD histogram, then bullish reclaim
             val baseCandles = generateUptrendSeries(count = 36, step = 0.0006, pullbackEvery = 5).toMutableList()
-            // Simulate user's exact reported scenario: EMA bullish, RSI ~54.4 neutral-bull, MACD bearish histogram (-0.00008), bullish momentum finish
             val syntheticTech = TechnicalAnalysisEngine.buildTechnicalSnapshot(baseCandles).copy(
                 rsi14 = 54.4,
                 macdLine = 0.0002,
@@ -166,6 +175,7 @@ class SignalEngineBacktestSuiteTest {
             )
             assertEquals("Scenario bear #$i expected SELL_DOWN", SignalDirection.SELL_DOWN, res.direction)
             assertTrue("Scenario bear #$i expected score >= 65, got ${res.signalScore}", res.signalScore >= 65)
+            assertEquals("WHY DOWN?", res.whyDecisionTitle)
             scenarioCount++
         }
 
@@ -183,13 +193,13 @@ class SignalEngineBacktestSuiteTest {
                 countdownIsFinalTwoSeconds = false
             )
             assertEquals("Sideways choppy scenario #$i expected WAIT", SignalDirection.WAIT, res.direction)
+            assertEquals("WHY WAIT?", res.whyDecisionTitle)
             scenarioCount++
         }
 
         // 86..95: 10 Extreme Volatility Spike / Low-Confidence Squeeze / Final-2s Low-Score -> WAIT
         for (i in 1..10) {
             val candles = generateSidewaysSeries(count = 32, amplitude = 0.0003).toMutableList()
-            // Inject erratic spike candle with huge wicks
             val lastClose = candles.last().close
             candles[candles.lastIndex] = DetectedCandle(
                 index = candles.lastIndex,
@@ -252,6 +262,7 @@ class SignalEngineBacktestSuiteTest {
             )
             assertEquals("Unreliable scenario #$i expected NO_TRADE", SignalDirection.NO_TRADE, res.direction)
             assertEquals("NO TRADE", res.signalStrengthLabel)
+            assertEquals("WHY NO TRADE?", res.whyDecisionTitle)
             scenarioCount++
         }
 
@@ -303,6 +314,254 @@ class SignalEngineBacktestSuiteTest {
     }
 
     @Test
+    fun `dense 42 candle mobile chart with staircase steps small bars and EMA line clears 28 candle cap`() {
+        val width = 1080
+        val height = 1920
+        val bg = Color.rgb(14, 18, 28)
+        val green = Color.rgb(34, 188, 118)
+        val red = Color.rgb(236, 76, 84)
+        val emaGreen = Color.rgb(52, 211, 153)
+        val pixels = IntArray(width * height) { bg }
+
+        // Draw top mobile broker chrome bar & bottom trade order controls
+        for (y in 0 until 170) {
+            for (x in 0 until width) pixels[y * width + x] = Color.rgb(22, 26, 38)
+        }
+        for (y in 1610 until height) {
+            for (x in 0 until width) pixels[y * width + x] = Color.rgb(20, 24, 36)
+        }
+
+        // Draw horizontal 2px green EMA curve across the chart body to verify EMA line filtering & body containment
+        for (x in 40 until 980) {
+            val emaY = (1020 - ((x - 40) * 0.18)).toInt()
+            for (dy in 0..1) {
+                pixels[(emaY + dy) * width + x] = emaGreen
+            }
+        }
+
+        // Draw 42 candles (10px wide, 20px pitch), including tight diagonal green staircases & small-body continuation bars
+        val drawnCount = 42
+        for (i in 0 until drawnCount) {
+            val left = 48 + i * 21
+            val isBull = i % 4 != 2
+            val color = if (isBull) green else red
+            val baseCenter = 1120 - i * 9
+            val halfBody = if (i % 7 == 0) 4 else 18 // Mix small continuation bars & full-body bars
+            val bodyTop = baseCenter - halfBody
+            val bodyBot = baseCenter + halfBody
+
+            for (y in (bodyTop - 10)..(bodyBot + 10)) {
+                pixels[y * width + (left + 5)] = color
+            }
+            for (y in bodyTop..bodyBot) {
+                for (x in left until (left + 10)) {
+                    pixels[y * width + x] = color
+                }
+            }
+        }
+
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, width, 0, 0, width, height)
+
+        val extraction = ChartVisionProcessor.processBitmap(bmp)
+        assertTrue(
+            "Expected >= 35 recognized candles on 42-candle dense chart (must clear 28 cap), got ${extraction.recognizedCandlesCount}",
+            extraction.recognizedCandlesCount >= 35
+        )
+        assertTrue(
+            "Avoid over-splitting phantom candles on 42-candle chart, got ${extraction.recognizedCandlesCount}",
+            extraction.recognizedCandlesCount <= 46
+        )
+        assertEquals(extraction.candles.sortedBy { it.index }, extraction.candles)
+
+        bmp.recycle()
+        extraction.croppedChartBitmap.recycle()
+    }
+
+    @Test
+    fun `resistance distance avoids false 0_00x ATR blocking on clean breakouts and detects real rejections`() {
+        // Case A: Uptrend breaks cleanly above prior swing resistance cluster -> NO false 0.00x ATR block
+        val breakoutCandles = mutableListOf<DetectedCandle>()
+        var price = 2.0800
+        // 30 bars oscillating below ~2.0880 resistance ceiling, then 8 bullish breakout bars climbing past 2.0940
+        for (i in 0 until 38) {
+            val delta = when {
+                i < 10 -> 0.0007
+                i in 10..15 -> -0.0005
+                i in 16..22 -> 0.0006
+                i in 23..28 -> -0.0004
+                else -> 0.0011 // Strong breakout push above prior highs
+            }
+            val open = price
+            val close = price + delta
+            price = close
+            breakoutCandles += buildCandle(i, open, close, wickScale = 0.2)
+        }
+        val techBreak = TechnicalAnalysisEngine.buildTechnicalSnapshot(breakoutCandles)
+        val paBreak = TechnicalAnalysisEngine.buildPriceActionSnapshot(breakoutCandles)
+        val srBreak = TechnicalAnalysisEngine.analyzeSupportResistance(breakoutCandles, paBreak, techBreak.atr14)
+
+        val distRes = srBreak.distanceToResistanceAtr
+        assertTrue(
+            "Breakout resistance distance must be null or > 0.05x ATR (never negative or false 0.00x block), got $distRes",
+            distRes == null || distRes > 0.05
+        )
+        assertFalse("Breakout should not mark isBlockingUpside=true", srBreak.isBlockingUpside)
+
+        val synthBreak = TechnicalAnalysisEngine.synthesizeLocalSignal(
+            candles = breakoutCandles,
+            technical = techBreak,
+            priceAction = paBreak,
+            detectedPattern = CandlePattern.NONE,
+            multiTimeframes = TechnicalAnalysisEngine.evaluateMultiTimeframes(breakoutCandles, ChartTimeframe.M1),
+            countdownIsFinalTwoSeconds = false,
+            assetVerified = true,
+            timeframeVerified = true
+        )
+        assertEquals(SignalDirection.BUY_UP, synthBreak.direction)
+        assertEquals("WHY UP?", synthBreak.whyDecisionTitle)
+        assertFalse(synthBreak.supportResistanceRisk.startsWith("High Upside"))
+
+        // Case B: Fresh overhead swing resistance right above latest bar WITH upper rejection wick -> blocks upside cleanly
+        val rejectionCandles = mutableListOf<DetectedCandle>()
+        var rPrice = 1.0850
+        for (i in 0 until 34) {
+            val step = when {
+                i in 0..8 -> 0.0006
+                i in 9..13 -> -0.0008 // swing high around bar 8 (~1.0904)
+                i in 14..21 -> 0.0004
+                i in 22..26 -> -0.0003
+                else -> 0.00035
+            }
+            val open = rPrice
+            val close = rPrice + step
+            rPrice = close
+            rejectionCandles += buildCandle(i, open, close, wickScale = 0.18)
+        }
+        // Explicitly pin swing peak high at bar 20 to 1.0920 and latest bar closing just below 1.0918 with long upper wick
+        val peak = rejectionCandles[20]
+        rejectionCandles[20] = peak.copy(high = peak.close + 0.0020)
+        val resLevel = rejectionCandles[20].high
+        val lastIdx = rejectionCandles.lastIndex
+        rejectionCandles[lastIdx] = DetectedCandle(
+            index = lastIdx,
+            open = resLevel - 0.0006,
+            high = resLevel + 0.0001,
+            low = resLevel - 0.0008,
+            close = resLevel - 0.0002,
+            isBullish = true,
+            bodyRatio = 0.35,
+            upperWickRatio = 0.48,
+            lowerWickRatio = 0.17,
+            closePositionRatio = 0.62
+        )
+        val techRej = TechnicalAnalysisEngine.buildTechnicalSnapshot(rejectionCandles)
+        val paRej = TechnicalAnalysisEngine.buildPriceActionSnapshot(rejectionCandles)
+        val srRej = TechnicalAnalysisEngine.analyzeSupportResistance(rejectionCandles, paRej, techRej.atr14)
+        assertTrue(
+            "Expected resistance rejection near overhead wick ceiling to detect high upside risk (dist=${srRej.distanceToResistanceAtr}, rej=${srRej.recentRejection})",
+            srRej.isBlockingUpside || srRej.recentRejection != "None"
+        )
+    }
+
+    @Test
+    fun `manual timeframe correction immediately re-evaluates WAIT to BUY_UP and persists to Room`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, TradingVisionDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = SignalRepository(db.signalDao(), db.executionLogDao())
+            val engine = TradingSignalEngine(signalRepository = repo, context = null)
+
+            val candles = generateUptrendSeries(count = 40, step = 0.0005, pullbackEvery = 6)
+            val tech = TechnicalAnalysisEngine.buildTechnicalSnapshot(candles)
+            val pa = TechnicalAnalysisEngine.buildPriceActionSnapshot(candles)
+
+            // Save initial WAIT result simulating GBP/NZD scan with unreadable Chart Timeframe
+            val initialSynth = TechnicalAnalysisEngine.synthesizeLocalSignal(
+                candles = candles,
+                technical = tech,
+                priceAction = pa,
+                detectedPattern = CandlePattern.BULLISH_ENGULFING,
+                multiTimeframes = emptyList(),
+                countdownIsFinalTwoSeconds = false,
+                assetVerified = true,
+                timeframeVerified = false
+            )
+            assertEquals(SignalDirection.WAIT, initialSynth.direction)
+
+            val initialResult = TradingSignalResult(
+                assetName = "GBP/NZD",
+                assetNeedsVerification = false,
+                detectedTimeframeLabel = "UNKNOWN TIMEFRAME",
+                timeframeNeedsVerification = true,
+                timeframe = null,
+                detectedExpiryLabel = "00:01:00",
+                expiryNeedsVerification = false,
+                direction = initialSynth.direction,
+                signalStrengthLabel = "WAIT",
+                signalScore = initialSynth.signalScore,
+                bullishScore = initialSynth.bullishScore,
+                bearishScore = initialSynth.bearishScore,
+                neutralConflictScore = initialSynth.neutralConflictScore,
+                shortDecisionReason = initialSynth.shortDecisionReason,
+                whyDecisionTitle = initialSynth.whyDecisionTitle,
+                timestampMillis = System.currentTimeMillis(),
+                marketTrend = initialSynth.marketDirection,
+                marketCondition = initialSynth.marketCondition,
+                emaSummary = tech.emaStatus,
+                rsiSummary = tech.rsiStatus,
+                macdSummary = tech.macdStatus,
+                priceActionSummary = initialSynth.priceActionNote,
+                candlestickPattern = initialSynth.candlestickPattern,
+                timeframeAgreement = emptyList(),
+                technicalSnapshot = tech,
+                priceAction = pa,
+                explanation = initialSynth.rationale,
+                dataQuality = "GOOD (40 candles)",
+                detectedCandleCount = 40,
+                recognizedCandleCount = 40,
+                modelUsed = "Local CV + OCR + Technical Engine",
+                secondaryVerificationStatus = "Complete"
+            )
+            val savedId = repo.saveSignal(initialResult)
+            val persistedWait = initialResult.copy(id = savedId)
+
+            val scanContext = LastScanEvaluationContext(
+                candles = candles,
+                technicalSnapshot = tech,
+                priceActionSnapshot = pa,
+                detectedPattern = CandlePattern.BULLISH_ENGULFING,
+                countdownIsFinalTwoSeconds = false,
+                aiConnected = false,
+                aiOutput = null,
+                isDataStale = false
+            )
+
+            // Apply manual confirmation: 1m chart timeframe -> must immediately turn BUY_UP without rescanning
+            val reEvaluated = engine.reEvaluateWithManualCorrection(
+                previous = persistedWait,
+                context = scanContext,
+                manualTimeframe = ChartTimeframe.M1
+            )
+
+            assertEquals(SignalDirection.BUY_UP, reEvaluated.direction)
+            assertEquals(ChartTimeframe.M1, reEvaluated.timeframe)
+            assertTrue(reEvaluated.detectedTimeframeLabel.contains("1m"))
+            assertTrue(reEvaluated.diagnosticStatus.timeframeDetectionStatus.startsWith("MANUAL"))
+            assertEquals("WHY UP?", reEvaluated.whyDecisionTitle)
+
+            val fromDb = repo.getById(savedId)
+            assertNotNull(fromDb)
+            assertEquals(SignalDirection.BUY_UP, fromDb?.direction)
+            assertTrue(fromDb?.detectedTimeframeLabel?.contains("1m") == true)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `performance tracker separates accuracy by asset and by expiry duration`() {
         val sampleSignals = listOf(
             makeResult("USD/JPY", "1m", SignalDirection.BUY_UP, "WIN"),
@@ -330,7 +589,6 @@ class SignalEngineBacktestSuiteTest {
         val exp5m = summary.byExpiry.first { it.key == "5m" }
         assertEquals(50, exp5m.accuracyPercent)
 
-        // Outcome evaluation against entry/exit price
         assertEquals("WIN", SignalRepository.evaluateOutcome(SignalDirection.BUY_UP, 1.1000, 1.1012))
         assertEquals("LOSS", SignalRepository.evaluateOutcome(SignalDirection.BUY_UP, 1.1000, 1.0990))
         assertEquals("WIN", SignalRepository.evaluateOutcome(SignalDirection.SELL_DOWN, 1.1000, 1.0985))

@@ -118,6 +118,19 @@ class SignalRepository(
 
     suspend fun getById(id: Long): TradingSignalResult? = signalDao.getSignalById(id)?.toDomain()
 
+    suspend fun updateSignalResult(updated: TradingSignalResult) {
+        if (updated.id <= 0L) return
+        val payload = json.encodeToString(updated)
+        signalDao.updateFullSignal(
+            id = updated.id,
+            assetName = updated.assetName,
+            timeframeCode = updated.timeframe?.code ?: updated.detectedTimeframeLabel,
+            directionName = updated.direction.name,
+            explanation = updated.explanation,
+            payloadJson = payload
+        )
+    }
+
     companion object {
         fun evaluateOutcome(direction: SignalDirection, entryPrice: Double, exitPrice: Double): String =
             when (direction) {

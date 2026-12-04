@@ -341,31 +341,44 @@ object TechnicalAnalysisEngine {
                 confirmed = false
             )
         }
-        val swingHighs = mutableListOf<Double>()
-        val swingLows = mutableListOf<Double>()
-        for (i in 1 until candles.lastIndex) {
-            val prev = candles[i - 1]
-            val cur = candles[i]
-            val next = candles[i + 1]
-            if (cur.high >= prev.high && cur.high >= next.high) swingHighs.add(cur.high)
-            if (cur.low <= prev.low && cur.low <= next.low) swingLows.add(cur.low)
-        }
-        val resistance = clusterLevels(swingHighs).takeLast(2)
-        val support = clusterLevels(swingLows).take(2)
         val latest = candles.last()
         val prev = candles[candles.lastIndex - 1]
-        val nearestRes = resistance.minByOrNull { abs(it - latest.close) }
-        val nearestSup = support.minByOrNull { abs(it - latest.close) }
-        val avgRange = candles.takeLast(min(10, candles.size)).map { it.high - it.low }.average().coerceAtLeast(1e-6)
+        val avgRange = candles.takeLast(min(14, candles.size)).map { it.high - it.low }.average().coerceAtLeast(1e-6)
+
+        // Exclude the adjacent forming/previous candle when >= 8 bars exist so normal trend progression isn't treated as a 0.00x ATR wall
+        val pivotEnd = if (candles.size >= 8) candles.lastIndex - 1 else candles.lastIndex
+        val swingHighs = mutableListOf<Double>()
+        val swingLows = mutableListOf<Double>()
+        for (i in 1 until pivotEnd) {
+            val left = candles[i - 1]
+            val cur = candles[i]
+            val right = candles[i + 1]
+            if (cur.high >= left.high && cur.high >= right.high) swingHighs.add(cur.high)
+            if (cur.low <= left.low && cur.low <= right.low) swingLows.add(cur.low)
+        }
+        if (swingHighs.isEmpty()) {
+            candles.dropLast(1).maxOfOrNull { it.high }?.let { swingHighs.add(it) }
+        }
+        if (swingLows.isEmpty()) {
+            candles.dropLast(1).minOfOrNull { it.low }?.let { swingLows.add(it) }
+        }
+
+        val resistance = clusterLevels(swingHighs, minTolerance = avgRange * 0.25).takeLast(3)
+        val support = clusterLevels(swingLows, minTolerance = avgRange * 0.25).take(3)
+
+        val resToBreak = resistance.filter { it >= prev.close - avgRange * 0.10 }.minOrNull()
+        val supToBreak = support.filter { it <= prev.close + avgRange * 0.10 }.maxOrNull()
+        val nearestRes = resistance.filter { it > latest.close }.minOrNull() ?: resistance.lastOrNull()
+        val nearestSup = support.filter { it < latest.close }.maxOrNull() ?: support.firstOrNull()
 
         val event = when {
-            nearestRes != null && prev.close <= nearestRes && latest.close > nearestRes + avgRange * 0.15 -> "Breakout"
-            nearestSup != null && prev.close >= nearestSup && latest.close < nearestSup - avgRange * 0.15 -> "Breakout"
-            nearestRes != null && latest.high > nearestRes && latest.close < nearestRes && latest.upperWickRatio > 0.35 -> "False Breakout"
-            nearestSup != null && latest.low < nearestSup && latest.close > nearestSup && latest.lowerWickRatio > 0.35 -> "False Breakout"
-            nearestRes != null && abs(latest.high - nearestRes) < avgRange * 0.35 && latest.upperWickRatio > 0.4 -> "Rejection"
-            nearestSup != null && abs(latest.low - nearestSup) < avgRange * 0.35 && latest.lowerWickRatio > 0.4 -> "Rejection"
-            latest.bodyRatio > 0.65 && (latest.high - latest.low) > avgRange * 1.25 -> "Momentum"
+            resToBreak != null && prev.close <= resToBreak && latest.close > resToBreak + avgRange * 0.08 && latest.isBullish -> "Breakout"
+            supToBreak != null && prev.close >= supToBreak && latest.close < supToBreak - avgRange * 0.08 && !latest.isBullish -> "Breakout"
+            resToBreak != null && latest.high > resToBreak && latest.close < resToBreak && latest.upperWickRatio > 0.35 -> "False Breakout"
+            supToBreak != null && latest.low < supToBreak && latest.close > supToBreak && latest.lowerWickRatio > 0.35 -> "False Breakout"
+            nearestRes != null && abs(latest.high - nearestRes) < avgRange * 0.38 && latest.upperWickRatio > 0.38 -> "Rejection"
+            nearestSup != null && abs(latest.low - nearestSup) < avgRange * 0.38 && latest.lowerWickRatio > 0.38 -> "Rejection"
+            latest.bodyRatio > 0.60 && (latest.high - latest.low) > avgRange * 1.15 -> "Momentum"
             else -> "Consolidation"
         }
 
@@ -492,17 +505,22 @@ object TechnicalAnalysisEngine {
         return summary to reversal
     }
 
-    private fun clusterLevels(levels: List<Double>): List<Double> {
+    private fun clusterLevels(levels: List<Double>, minTolerance: Double = 0.0): List<Double> {
         if (levels.isEmpty()) return emptyList()
         val sorted = levels.sorted()
         val spread = (sorted.last() - sorted.first()).coerceAtLeast(1e-6)
-        val tolerance = spread * 0.08
+        val tolerance = max(spread * 0.08, minTolerance)
         val clusters = mutableListOf<MutableList<Double>>()
         for (value in sorted) {
             val match = clusters.lastOrNull { abs(it.average() - value) <= tolerance }
             if (match != null) match.add(value) else clusters.add(mutableListOf(value))
         }
         return clusters.map { it.average() }
+    }
+
+    private fun formatAtrDistance(ratio: Double): String {
+        val safe = ratio.coerceAtLeast(0.0)
+        return if (safe in 1e-6..0.009) "<0.01x" else String.format("%.2fx", safe)
     }
 
     fun analyzeSupportResistance(
@@ -517,26 +535,29 @@ object TechnicalAnalysisEngine {
             )
         }
         val latest = candles.last()
-        val prev = candles[candles.lastIndex - 1]
         val avgRange = candles.takeLast(min(14, candles.size)).map { it.high - it.low }.average().coerceAtLeast(1e-6)
         val atr = (atr14 ?: avgRange).coerceAtLeast(1e-6)
 
-        val supportsBelow = priceAction.supportLevels.filter { it <= latest.close }
-        val resistancesAbove = priceAction.resistanceLevels.filter { it >= latest.close }
-        val nearestSup = supportsBelow.maxOrNull() ?: priceAction.supportLevels.minByOrNull { abs(it - latest.close) }
-        val nearestRes = resistancesAbove.minOrNull() ?: priceAction.resistanceLevels.minByOrNull { abs(it - latest.close) }
+        // Strict overhead resistance (> latest.close) & underlying support (< latest.close) — never wrap negative broken levels!
+        val supportsBelow = priceAction.supportLevels.filter { it < latest.close - 1e-9 }
+        val resistancesAbove = priceAction.resistanceLevels.filter { it > latest.close + 1e-9 }
+        val nearestSup = supportsBelow.maxOrNull()
+        val nearestRes = resistancesAbove.minOrNull()
 
-        val distSup = nearestSup?.let { latest.close - it }
-        val distRes = nearestRes?.let { it - latest.close }
+        val distSup = nearestSup?.let { (latest.close - it).coerceAtLeast(0.0) }
+        val distRes = nearestRes?.let { (it - latest.close).coerceAtLeast(0.0) }
         val distSupAtr = distSup?.let { it / atr }
         val distResAtr = distRes?.let { it / atr }
 
         val recentSlice = candles.takeLast(min(2, candles.size))
-        val recentResRejection = nearestRes != null && recentSlice.any { c ->
-            abs(c.high - nearestRes) <= atr * 0.40 && c.close < nearestRes && c.upperWickRatio >= 0.36
+        val resCheckLevel = nearestRes ?: priceAction.resistanceLevels.lastOrNull { abs(it - latest.high) <= atr * 0.45 }
+        val supCheckLevel = nearestSup ?: priceAction.supportLevels.firstOrNull { abs(it - latest.low) <= atr * 0.45 }
+
+        val recentResRejection = resCheckLevel != null && recentSlice.any { c ->
+            c.high >= resCheckLevel - atr * 0.30 && c.close < resCheckLevel && c.upperWickRatio >= 0.36
         }
-        val recentSupRejection = nearestSup != null && recentSlice.any { c ->
-            abs(c.low - nearestSup) <= atr * 0.40 && c.close > nearestSup && c.lowerWickRatio >= 0.36
+        val recentSupRejection = supCheckLevel != null && recentSlice.any { c ->
+            c.low <= supCheckLevel + atr * 0.30 && c.close > supCheckLevel && c.lowerWickRatio >= 0.36
         }
         val recentRejection = when {
             recentResRejection -> "Bearish Rejection at Resistance"
@@ -544,25 +565,24 @@ object TechnicalAnalysisEngine {
             else -> "None"
         }
 
-        val brokenResAbove = priceAction.resistanceLevels.lastOrNull { res ->
-            latest.close > res + atr * 0.12 &&
-                candles.dropLast(1).takeLast(min(4, candles.size - 1)).any { it.close <= res }
-        }
-        val brokenSupBelow = priceAction.supportLevels.firstOrNull { sup ->
-            latest.close < sup - atr * 0.12 &&
-                candles.dropLast(1).takeLast(min(4, candles.size - 1)).any { it.close >= sup }
-        }
+        val brokenResBelow = priceAction.resistanceLevels.filter { it <= latest.close }.maxOrNull()
+        val brokenSupAbove = priceAction.supportLevels.filter { it >= latest.close }.minOrNull()
 
-        val bullishRetest = brokenResAbove != null &&
-            candles.takeLast(min(3, candles.size)).any { abs(it.low - brokenResAbove) <= atr * 0.38 } &&
-            latest.isBullish && latest.close > brokenResAbove
-        val bearishRetest = brokenSupBelow != null &&
-            candles.takeLast(min(3, candles.size)).any { abs(it.high - brokenSupBelow) <= atr * 0.38 } &&
-            !latest.isBullish && latest.close < brokenSupBelow
+        val hadCloseBelowBrokenRes = brokenResBelow != null &&
+            candles.dropLast(1).takeLast(min(5, candles.size - 1)).any { it.close <= brokenResBelow + atr * 0.04 }
+        val hadCloseAboveBrokenSup = brokenSupAbove != null &&
+            candles.dropLast(1).takeLast(min(5, candles.size - 1)).any { it.close >= brokenSupAbove - atr * 0.04 }
 
-        val breakoutConfirmedUp = (brokenResAbove != null && latest.isBullish && latest.bodyRatio >= 0.42) ||
+        val bullishRetest = brokenResBelow != null && hadCloseBelowBrokenRes &&
+            candles.takeLast(min(3, candles.size)).any { abs(it.low - brokenResBelow) <= atr * 0.40 } &&
+            latest.isBullish && latest.close >= brokenResBelow
+        val bearishRetest = brokenSupAbove != null && hadCloseAboveBrokenSup &&
+            candles.takeLast(min(3, candles.size)).any { abs(it.high - brokenSupAbove) <= atr * 0.40 } &&
+            !latest.isBullish && latest.close <= brokenSupAbove
+
+        val breakoutConfirmedUp = (brokenResBelow != null && hadCloseBelowBrokenRes && latest.isBullish && latest.close > brokenResBelow + atr * 0.04 && latest.upperWickRatio < 0.38) ||
             (priceAction.event == "Breakout" && latest.isBullish)
-        val breakoutConfirmedDown = (brokenSupBelow != null && !latest.isBullish && latest.bodyRatio >= 0.42) ||
+        val breakoutConfirmedDown = (brokenSupAbove != null && hadCloseAboveBrokenSup && !latest.isBullish && latest.close < brokenSupAbove - atr * 0.04 && latest.lowerWickRatio < 0.38) ||
             (priceAction.event == "Breakout" && !latest.isBullish)
 
         val breakoutStatus = when {
@@ -574,33 +594,33 @@ object TechnicalAnalysisEngine {
             else -> "None"
         }
 
-        val closeOverheadRes = distResAtr != null && distResAtr in 0.0..0.48
-        val closeUnderSup = distSupAtr != null && distSupAtr in 0.0..0.48
+        val closeOverheadRes = distResAtr != null && distResAtr <= 0.48
+        val closeUnderSup = distSupAtr != null && distSupAtr <= 0.48
 
         val isBlockingUpside = closeOverheadRes && !breakoutConfirmedUp && !bullishRetest &&
-            (recentResRejection || distResAtr!! < 0.25 || latest.upperWickRatio > 0.35)
+            (recentResRejection || latest.upperWickRatio >= 0.36 || (!latest.isBullish && distResAtr!! < 0.25))
         val isBlockingDownside = closeUnderSup && !breakoutConfirmedDown && !bearishRetest &&
-            (recentSupRejection || distSupAtr!! < 0.25 || latest.lowerWickRatio > 0.35)
+            (recentSupRejection || latest.lowerWickRatio >= 0.36 || (latest.isBullish && distSupAtr!! < 0.25))
 
         val riskLevel = when {
             bullishRetest || breakoutConfirmedUp || bearishRetest || breakoutConfirmedDown ->
                 "Breakout Confirmed ($breakoutStatus)"
             isBlockingUpside ->
-                "High Upside Risk (${String.format("%.2fx", distResAtr ?: 0.0)} ATR to res${if (recentResRejection) " + Rejection" else ""})"
+                "High Upside Risk (${formatAtrDistance(distResAtr ?: 0.0)} ATR to res${if (recentResRejection) " + Rejection" else ""})"
             isBlockingDownside ->
-                "High Downside Risk (${String.format("%.2fx", distSupAtr ?: 0.0)} ATR to sup${if (recentSupRejection) " + Rejection" else ""})"
+                "High Downside Risk (${formatAtrDistance(distSupAtr ?: 0.0)} ATR to sup${if (recentSupRejection) " + Rejection" else ""})"
             closeOverheadRes ->
-                "Moderate Risk (${String.format("%.2fx", distResAtr ?: 0.0)} ATR to res — watch breakout)"
+                "Moderate Risk (${formatAtrDistance(distResAtr ?: 0.0)} ATR to res — watch breakout)"
             closeUnderSup ->
-                "Moderate Risk (${String.format("%.2fx", distSupAtr ?: 0.0)} ATR to sup — watch breakdown)"
+                "Moderate Risk (${formatAtrDistance(distSupAtr ?: 0.0)} ATR to sup — watch breakdown)"
             else ->
                 "Low Risk (Clear ATR headroom)"
         }
 
         val summary = buildString {
-            distResAtr?.let { append("R:${String.format("%.1fx", it)} ATR") } ?: append("R:Clear")
+            distResAtr?.let { append("R:${formatAtrDistance(it)} ATR") } ?: append("R:Clear")
             append(" • ")
-            distSupAtr?.let { append("S:${String.format("%.1fx", it)} ATR") } ?: append("S:Clear")
+            distSupAtr?.let { append("S:${formatAtrDistance(it)} ATR") } ?: append("S:Clear")
             if (breakoutStatus != "None") append(" • $breakoutStatus")
             else if (recentRejection != "None") append(" • $recentRejection")
         }
@@ -648,12 +668,13 @@ object TechnicalAnalysisEngine {
 
         val boxCandles = candles.takeLast(min(6, candles.size))
         val boxSpan = (boxCandles.maxOf { it.high } - boxCandles.minOf { it.low }) / effAtr
-        val isConsolidating = boxSpan < 1.35 && momentumRatio < 0.22
-        val isTooWeak = (recentRangeRatio < 0.40 && relAtr < 0.55) || (isConsolidating && momentumRatio < 0.16)
+        val isConsolidating = boxSpan < 1.35 && momentumRatio < 0.20
+        val isTooWeak = (recentRangeRatio < 0.30 && momentumRatio < 0.18) || (isConsolidating && momentumRatio < 0.16)
 
         val label = when {
             latestRangeRatio >= 2.0 -> "Sudden Spike (${String.format("%.1fx", latestRangeRatio)} ATR)"
             isTooWeak -> "Compression / Weak Movement (${String.format("%.1fx", recentRangeRatio)} ATR)"
+            recentRangeRatio < 0.65 && momentumRatio >= 0.20 -> "Controlled Trend Drift (${String.format("%.1fx", recentRangeRatio)} ATR)"
             recentRangeRatio < 0.65 -> "Low Volatility (${String.format("%.1fx", recentRangeRatio)} ATR • Rel ${String.format("%.1fx", relAtr)})"
             recentRangeRatio >= 1.2 -> "Expanded Volatility (${String.format("%.1fx", recentRangeRatio)} ATR)"
             else -> "Healthy Volatility (${String.format("%.1fx", recentRangeRatio)} ATR)"
@@ -685,6 +706,10 @@ object TechnicalAnalysisEngine {
         val volatilityAnalysis: VolatilityAnalysis,
         val qualityChecks: List<SignalQualityCheckItem>,
         val shortDecisionReason: String,
+        val whyDecisionTitle: String,
+        val strongestSupportingEvidence: String,
+        val biggestRisk: String,
+        val indicatorTelemetryLine: String,
         val scoreBreakdown: List<ScoreComponent>,
         val mainReasons: List<String>,
         val indicatorAgreementSummary: String,
@@ -746,6 +771,10 @@ object TechnicalAnalysisEngine {
                     SignalQualityCheckItem("Timeframe", timeframeVerified, if (timeframeVerified) "Verified" else "UNKNOWN TIMEFRAME", critical = true)
                 ),
                 shortDecisionReason = "NO TRADE: Only ${candles.size} candles recognized inside chart plot (minimum 6 required).",
+                whyDecisionTitle = "WHY NO TRADE?",
+                strongestSupportingEvidence = "Insufficient candle count (${candles.size}) to confirm any valid trend or setup.",
+                biggestRisk = "Critical OHLC data missing (<6 candles).",
+                indicatorTelemetryLine = "Candles: ${candles.size}/6 • EMA/RSI/MACD/ATR: Unavailable",
                 scoreBreakdown = emptyList(),
                 mainReasons = listOf("Insufficient recognized candles (${candles.size}/6 minimum)"),
                 indicatorAgreementSummary = "Insufficient Data (${candles.size} candles)",
@@ -1049,24 +1078,27 @@ object TechnicalAnalysisEngine {
                 cautionReasons.add("Doji indecision candle")
             }
             CandlePattern.NONE -> {
-                val twoBull = latest.isBullish && prev.isBullish && latest.bodyRatio >= 0.35
-                val twoBear = !latest.isBullish && !prev.isBullish && latest.bodyRatio >= 0.35
+                val twoBull = latest.isBullish && prev.isBullish && latest.bodyRatio >= 0.30
+                val twoBear = !latest.isBullish && !prev.isBullish && latest.bodyRatio >= 0.30
+                val recent5 = candles.takeLast(min(5, candles.size))
+                val bullMajority = recent5.count { it.isBullish } >= 4 && latest.isBullish
+                val bearMajority = recent5.count { !it.isBullish } >= 4 && !latest.isBullish
                 when {
-                    twoBull -> {
+                    twoBull || bullMajority -> {
                         candleBull = 12
-                        candleDetail = "Consecutive bullish bodies"
+                        candleDetail = if (twoBull) "Consecutive bullish bodies" else "Bullish candle majority"
                         bullReasons.add("Bullish candle pressure")
                     }
-                    twoBear -> {
+                    twoBear || bearMajority -> {
                         candleBear = 12
-                        candleDetail = "Consecutive bearish bodies"
+                        candleDetail = if (twoBear) "Consecutive bearish bodies" else "Bearish candle majority"
                         bearReasons.add("Bearish candle pressure")
                     }
-                    latest.isBullish && latest.bodyRatio >= 0.45 -> {
+                    latest.isBullish && (latest.bodyRatio >= 0.40 || latest.closePositionRatio >= 0.62) -> {
                         candleBull = 9
                         candleDetail = "Strong bullish close"
                     }
-                    !latest.isBullish && latest.bodyRatio >= 0.45 -> {
+                    !latest.isBullish && (latest.bodyRatio >= 0.40 || latest.closePositionRatio <= 0.38) -> {
                         candleBear = 9
                         candleDetail = "Strong bearish close"
                     }
@@ -1455,6 +1487,55 @@ object TechnicalAnalysisEngine {
             add("S/R: ${srAnalysis.riskLevel.substringBefore(" (")}")
         }.joinToString(" • ")
 
+        val whyTitle = when (direction) {
+            SignalDirection.BUY_UP -> "WHY UP?"
+            SignalDirection.SELL_DOWN -> "WHY DOWN?"
+            SignalDirection.WAIT -> "WHY WAIT?"
+            SignalDirection.NO_TRADE -> "WHY NO TRADE?"
+        }
+
+        val supportingEvidence = when (direction) {
+            SignalDirection.BUY_UP -> bullReasons.ifEmpty { listOf(emaDetail, srAnalysis.summary) }.take(3).joinToString(" + ")
+            SignalDirection.SELL_DOWN -> bearReasons.ifEmpty { listOf(emaDetail, srAnalysis.summary) }.take(3).joinToString(" + ")
+            SignalDirection.WAIT -> {
+                val activeBias = if (bullFavoringMove) bullReasons else bearReasons
+                if (activeBias.isNotEmpty()) {
+                    "Partial ${if (bullFavoringMove) "Bullish" else "Bearish"} bias: ${activeBias.take(2).joinToString(" + ")}"
+                } else {
+                    "Mixed/balanced signals ($normBull bull vs $normBear bear)"
+                }
+            }
+            SignalDirection.NO_TRADE -> "Insufficient verified chart metadata or candle data"
+        }
+
+        val biggestRiskText = when {
+            !assetVerified || !timeframeVerified ->
+                "Missing ${listOfNotNull(if (!assetVerified) "Asset Pair" else null, if (!timeframeVerified) "Chart Timeframe" else null).joinToString(" & ")} — verify manually before acting"
+            direction == SignalDirection.BUY_UP && srAnalysis.distanceToResistanceAtr != null ->
+                "Next resistance ${formatAtrDistance(srAnalysis.distanceToResistanceAtr)} ATR overhead${if (missingPenalty > 0) " • $missingIndicatorNote" else ""}"
+            direction == SignalDirection.SELL_DOWN && srAnalysis.distanceToSupportAtr != null ->
+                "Next support ${formatAtrDistance(srAnalysis.distanceToSupportAtr)} ATR below${if (missingPenalty > 0) " • $missingIndicatorNote" else ""}"
+            cautionReasons.isNotEmpty() ->
+                (cautionReasons + listOfNotNull(if (missingPenalty > 0) missingIndicatorNote else null)).distinct().take(2).joinToString(" • ")
+            missingPenalty > 0 -> missingIndicatorNote
+            else -> "Low structural risk; monitor candle close stability"
+        }
+
+        val indicatorTelemetryLine = buildList {
+            technical.rsi14?.let { add("RSI=${String.format("%.1f", it)}") } ?: add("RSI=N/A")
+            e9?.let { e9Val ->
+                if (e20 != null) {
+                    add("EMA9/20=${if (e9Val > e20) "Bull" else if (e9Val < e20) "Bear" else "Flat"}")
+                } else {
+                    add("EMA9=${String.format("%.4f", e9Val)}")
+                }
+            }
+            technical.macdHistogram?.let { add("MACD=${String.format("%+.5f", it)}") } ?: add("MACD=N/A(${candles.size}/35c)")
+            technical.atr14?.let { add("ATR=${String.format("%.4f", it)}") }
+            add(srAnalysis.summary)
+            add("Score B$normBull/S$normBear/N$normNeutral${if (missingPenalty > 0) "/-${missingPenalty}pen" else ""}")
+        }.joinToString(" • ")
+
         val rationale = buildString {
             append(holdReason)
             append(" [Bull=$normBull, Bear=$normBear, Neutral=$normNeutral, MissingPenalty=-$missingPenalty (verified $activeMaxWeight/100)]")
@@ -1474,6 +1555,10 @@ object TechnicalAnalysisEngine {
             volatilityAnalysis = volAnalysis,
             qualityChecks = qualityChecks,
             shortDecisionReason = holdReason,
+            whyDecisionTitle = whyTitle,
+            strongestSupportingEvidence = supportingEvidence,
+            biggestRisk = biggestRiskText,
+            indicatorTelemetryLine = indicatorTelemetryLine,
             scoreBreakdown = finalizedBreakdown,
             mainReasons = mainReasons,
             indicatorAgreementSummary = indicatorAgreementSummary,

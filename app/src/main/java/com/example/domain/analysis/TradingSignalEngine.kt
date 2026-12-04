@@ -14,13 +14,27 @@ import com.example.domain.model.AnalysisProgress
 import com.example.domain.model.CandleDataQuality
 import com.example.domain.model.CandlePattern
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.DetectedCandle
 import com.example.domain.model.DiagnosticPipelineStatus
+import com.example.domain.model.PriceActionSnapshot
 import com.example.domain.model.ScanStage
 import com.example.domain.model.SignalDirection
+import com.example.domain.model.TechnicalSnapshot
 import com.example.domain.model.TradingSignalResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+data class LastScanEvaluationContext(
+    val candles: List<DetectedCandle>,
+    val technicalSnapshot: TechnicalSnapshot,
+    val priceActionSnapshot: PriceActionSnapshot,
+    val detectedPattern: CandlePattern,
+    val countdownIsFinalTwoSeconds: Boolean,
+    val aiConnected: Boolean,
+    val aiOutput: AiVisionAnalysisOutput?,
+    val isDataStale: Boolean
+)
 
 class TradingSignalEngine(
     private val signalRepository: SignalRepository,
@@ -403,6 +417,10 @@ class TradingSignalEngine(
             missingIndicatorNote = finalWeightedSynthesis.missingIndicatorNote,
             supportResistanceRisk = finalWeightedSynthesis.supportResistanceRisk,
             shortDecisionReason = shortDecisionText,
+            whyDecisionTitle = finalWeightedSynthesis.whyDecisionTitle,
+            strongestSupportingEvidence = finalWeightedSynthesis.strongestSupportingEvidence,
+            biggestRisk = finalWeightedSynthesis.biggestRisk,
+            indicatorTelemetryLine = finalWeightedSynthesis.indicatorTelemetryLine,
             scoreBreakdown = finalWeightedSynthesis.scoreBreakdown,
             supportResistanceAnalysis = finalWeightedSynthesis.supportResistanceAnalysis,
             volatilityAnalysis = finalWeightedSynthesis.volatilityAnalysis,
@@ -431,13 +449,13 @@ class TradingSignalEngine(
                     append(" Vision AI: ${aiOutput.explanation}")
                 }
                 if (needsAssetVerify) {
-                    append(" Asset pair unreadable—manual header check requested.")
+                    append(" Asset pair unreadable—manual confirmation available.")
                 }
                 if (!timeframeFound) {
-                    append(" Chart timeframe unreadable—manual interval check requested.")
+                    append(" Chart timeframe unreadable—manual selection available.")
                 }
                 if (!expiryFound) {
-                    append(" Trade expiry unreadable—manual order-panel check requested.")
+                    append(" Trade expiry unreadable—manual selection available.")
                 }
                 if (recognizedCount < 6) {
                     append(" NO TRADE: Fewer than 6 candles recognized inside chart boundaries.")
@@ -463,6 +481,16 @@ class TradingSignalEngine(
 
         val savedId = signalRepository.saveSignal(result)
         val persistedResult = result.copy(id = savedId)
+        latestEvaluationContext = LastScanEvaluationContext(
+            candles = calibratedVision.candles,
+            technicalSnapshot = technicalSnapshot,
+            priceActionSnapshot = priceActionSnapshot,
+            detectedPattern = detectedPattern,
+            countdownIsFinalTwoSeconds = ocr.countdown.isFinalTwoSecondsWindow,
+            aiConnected = aiConnected,
+            aiOutput = aiOutput,
+            isDataStale = isDataStale
+        )
 
         onProgress(
             AnalysisProgress(
@@ -473,6 +501,157 @@ class TradingSignalEngine(
         )
 
         return persistedResult
+    }
+
+    @Volatile
+    var latestEvaluationContext: LastScanEvaluationContext? = null
+        private set
+
+    suspend fun reEvaluateWithManualCorrection(
+        previous: TradingSignalResult,
+        context: LastScanEvaluationContext? = latestEvaluationContext,
+        manualAsset: String? = null,
+        manualTimeframe: ChartTimeframe? = null,
+        manualExpiry: String? = null
+    ): TradingSignalResult {
+        val cleanAsset = manualAsset?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val resolvedAsset = cleanAsset ?: previous.assetName
+        val assetNeedsVerify = resolvedAsset.contains("UNKNOWN", ignoreCase = true)
+        val assetSource = if (cleanAsset != null) "Manual Confirmation" else previous.assetDetectionSource
+
+        val resolvedTf = manualTimeframe ?: previous.timeframe
+        val resolvedTfLabel = when {
+            manualTimeframe != null -> "${manualTimeframe.label} (${manualTimeframe.code}) [Manual]"
+            else -> previous.detectedTimeframeLabel
+        }
+        val tfFound = resolvedTf != null || !resolvedTfLabel.contains("UNKNOWN", ignoreCase = true)
+
+        val cleanExpiry = manualExpiry?.trim()?.takeIf { it.isNotBlank() }
+        val resolvedExpiry = cleanExpiry ?: previous.detectedExpiryLabel
+        val expiryFound = !resolvedExpiry.contains("UNKNOWN", ignoreCase = true)
+
+        val ctx = context
+        if (ctx == null || ctx.candles.isEmpty()) {
+            val simpleUpdate = previous.copy(
+                assetName = resolvedAsset,
+                assetNeedsVerification = assetNeedsVerify,
+                assetDetectionSource = assetSource,
+                timeframe = resolvedTf,
+                detectedTimeframeLabel = resolvedTfLabel,
+                timeframeNeedsVerification = !tfFound,
+                detectedExpiryLabel = resolvedExpiry,
+                expiryNeedsVerification = !expiryFound
+            )
+            signalRepository.updateSignalResult(simpleUpdate)
+            return simpleUpdate
+        }
+
+        val multiTimeframes = if (resolvedTf != null) {
+            withContext(Dispatchers.Default) {
+                TechnicalAnalysisEngine.evaluateMultiTimeframes(ctx.candles, resolvedTf)
+            }
+        } else {
+            emptyList()
+        }
+
+        val synth = withContext(Dispatchers.Default) {
+            TechnicalAnalysisEngine.synthesizeLocalSignal(
+                candles = ctx.candles,
+                technical = ctx.technicalSnapshot,
+                priceAction = ctx.priceActionSnapshot,
+                detectedPattern = ctx.detectedPattern,
+                multiTimeframes = multiTimeframes,
+                countdownIsFinalTwoSeconds = ctx.countdownIsFinalTwoSeconds,
+                assetVerified = !assetNeedsVerify,
+                timeframeVerified = tfFound,
+                isDataStale = ctx.isDataStale
+            )
+        }
+
+        val aiOut = ctx.aiOutput
+        val aiConnected = ctx.aiConnected && aiOut != null
+        val safeDirection = when {
+            ctx.candles.size < 6 -> SignalDirection.NO_TRADE
+            assetNeedsVerify && !tfFound -> SignalDirection.NO_TRADE
+            aiConnected && aiOut!!.direction == SignalDirection.NO_TRADE -> SignalDirection.NO_TRADE
+            ctx.isDataStale -> SignalDirection.WAIT
+            ctx.candles.size < 15 -> SignalDirection.WAIT
+            assetNeedsVerify || !tfFound -> SignalDirection.WAIT
+            synth.volatilityAnalysis.isTooWeakToTrade -> SignalDirection.WAIT
+            synth.direction == SignalDirection.WAIT &&
+                (synth.supportResistanceAnalysis.isBlockingUpside && synth.bullishScore >= synth.bearishScore) -> SignalDirection.WAIT
+            synth.direction == SignalDirection.WAIT &&
+                (synth.supportResistanceAnalysis.isBlockingDownside && synth.bearishScore >= synth.bullishScore) -> SignalDirection.WAIT
+            aiConnected &&
+                aiOut!!.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
+                synth.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) &&
+                aiOut.direction != synth.direction -> SignalDirection.WAIT
+            synth.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> synth.direction
+            else -> SignalDirection.WAIT
+        }
+
+        val strengthLabel = when (safeDirection) {
+            SignalDirection.BUY_UP -> if (synth.signalStrengthLabel == "Strong UP") "Strong UP" else "UP"
+            SignalDirection.SELL_DOWN -> if (synth.signalStrengthLabel == "Strong DOWN") "Strong DOWN" else "DOWN"
+            SignalDirection.WAIT -> "WAIT"
+            SignalDirection.NO_TRADE -> "NO TRADE"
+        }
+
+        val higherTfSummary = multiTimeframes
+            .filter { resolvedTf != null && it.timeframe.seconds > resolvedTf.seconds && it.available }
+            .joinToString(" • ") { "${it.timeframe.code}: ${it.bias}" }
+            .ifBlank { synth.higherTimeframeConfirmation }
+
+        val updatedDiag = previous.diagnosticStatus.copy(
+            assetDetectionStatus = if (!assetNeedsVerify) {
+                if (cleanAsset != null) "MANUAL ($resolvedAsset)" else "SUCCESS ($resolvedAsset)"
+            } else "FAILED",
+            timeframeDetectionStatus = if (tfFound) {
+                if (manualTimeframe != null) "MANUAL ($resolvedTfLabel)" else "SUCCESS ($resolvedTfLabel)"
+            } else "FAILED",
+            expiryDetectionStatus = if (expiryFound) {
+                if (cleanExpiry != null) "MANUAL ($resolvedExpiry)" else "SUCCESS ($resolvedExpiry)"
+            } else "FAILED"
+        )
+
+        val updatedResult = previous.copy(
+            assetName = resolvedAsset,
+            assetNeedsVerification = assetNeedsVerify,
+            assetDetectionSource = assetSource,
+            detectedTimeframeLabel = resolvedTfLabel,
+            timeframeNeedsVerification = !tfFound,
+            timeframe = resolvedTf,
+            detectedExpiryLabel = resolvedExpiry,
+            expiryNeedsVerification = !expiryFound,
+            direction = safeDirection,
+            signalStrengthLabel = strengthLabel,
+            signalScore = synth.signalScore,
+            bullishScore = synth.bullishScore,
+            bearishScore = synth.bearishScore,
+            neutralConflictScore = synth.neutralConflictScore,
+            missingIndicatorPenalty = synth.missingIndicatorPenalty,
+            missingIndicatorNote = synth.missingIndicatorNote,
+            supportResistanceRisk = synth.supportResistanceRisk,
+            shortDecisionReason = synth.shortDecisionReason,
+            whyDecisionTitle = synth.whyDecisionTitle,
+            strongestSupportingEvidence = synth.strongestSupportingEvidence,
+            biggestRisk = synth.biggestRisk,
+            indicatorTelemetryLine = synth.indicatorTelemetryLine,
+            scoreBreakdown = synth.scoreBreakdown,
+            supportResistanceAnalysis = synth.supportResistanceAnalysis,
+            volatilityAnalysis = synth.volatilityAnalysis,
+            qualityChecks = synth.qualityChecks,
+            mainReasons = synth.mainReasons,
+            indicatorAgreementSummary = synth.indicatorAgreementSummary,
+            marketTrend = synth.marketDirection,
+            marketCondition = synth.marketCondition,
+            higherTimeframeSummary = higherTfSummary,
+            timeframeAgreement = multiTimeframes,
+            diagnosticStatus = updatedDiag,
+            explanation = synth.rationale
+        )
+        signalRepository.updateSignalResult(updatedResult)
+        return updatedResult
     }
 
     internal fun resolveAssetDetection(

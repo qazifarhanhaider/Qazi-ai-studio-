@@ -110,6 +110,9 @@ class MainActivity : ComponentActivity() {
                             scanState = demoScanState,
                             onRunScan = { bmp -> viewModel.analyzeChartBitmapInApp(bmp) },
                             onResetScan = { viewModel.resetDemoScanState() },
+                            onManualCorrection = { asset, tf, expiry ->
+                                viewModel.applyManualCorrectionInApp(asset, tf, expiry)
+                            },
                             onOpenSignalDetail = { id -> navController.navigate(SignalDetailRoute(id)) },
                             onBack = { navController.popBackStack() }
                         )

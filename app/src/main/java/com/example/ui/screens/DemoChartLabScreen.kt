@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.UserSettings
 import com.example.service.ChartLaserScanningOverlay
 import com.example.service.FloatingSignalResultCard
@@ -75,6 +76,7 @@ fun DemoChartLabScreen(
     scanState: DemoScanUiState,
     onRunScan: (android.graphics.Bitmap) -> Unit,
     onResetScan: () -> Unit,
+    onManualCorrection: (asset: String?, timeframe: ChartTimeframe?, expiry: String?) -> Unit = { _, _, _ -> },
     onOpenSignalDetail: (Long) -> Unit,
     onBack: () -> Unit
 ) {
@@ -268,7 +270,8 @@ fun DemoChartLabScreen(
                             result = scanState.result,
                             onOk = { onResetScan() },
                             onViewDetails = { onOpenSignalDetail(scanState.result.id) },
-                            onScanAgain = { triggerDemoScan() }
+                            onScanAgain = { triggerDemoScan() },
+                            onManualCorrection = onManualCorrection
                         )
                     }
                 }
