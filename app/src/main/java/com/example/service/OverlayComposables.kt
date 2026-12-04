@@ -81,6 +81,7 @@ import com.example.R
 import com.example.domain.model.AnalysisProgress
 import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.LaserBeamIntensity
+import com.example.domain.model.OrderExecutionState
 import com.example.domain.model.PendingDemoTrade
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
@@ -101,6 +102,8 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TradingVisionTheme
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -631,8 +634,12 @@ fun FloatingAnalysisPanel(
                         }
                     }
 
-                    // Active Auto Trade / Session Loss Limit Compact Status Card
-                    if (settings.autoTradeEnabled || sessionState.sessionLossLimitReached || pendingDemoTrade != null) {
+                    // Active Auto Trade / Execution Verification / Session Loss Limit Status Card
+                    if (settings.autoTradeEnabled ||
+                        sessionState.sessionLossLimitReached ||
+                        pendingDemoTrade != null ||
+                        sessionState.latestExecution != null
+                    ) {
                         FloatingAutoTradeStatusCard(
                             settings = settings,
                             sessionState = sessionState,
@@ -1035,10 +1042,44 @@ fun FloatingAutoTradeStatusCard(
     onStopAutoTrade: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val exec = sessionState.activeExecution ?: sessionState.latestExecution
     val limitHit = sessionState.sessionLossLimitReached
-    val borderColor = if (limitHit) SignalSellRed else if (settings.isDemoMode) SignalBuyGreen else SignalWaitAmber
+    val isRejected = exec?.state == OrderExecutionState.EXECUTION_REJECTED
+    val isUnverified = exec?.state == OrderExecutionState.RESULT_NOT_VERIFIED
+    val borderColor = when {
+        limitHit || isRejected -> SignalSellRed
+        isUnverified -> SignalWaitAmber
+        settings.isDemoMode -> SignalBuyGreen
+        else -> SignalWaitAmber
+    }
     val pnlPrefix = if (sessionState.cumulativeSessionPnlUsd >= 0) "+" else "-"
     val pnlFormatted = "$pnlPrefix$${String.format(Locale.US, "%.2f", abs(sessionState.cumulativeSessionPnlUsd))}"
+    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    val entryTimeText = exec?.confirmedEntryTimeMillis?.let { timeFormatter.format(Date(it)) }
+        ?: pendingDemoTrade?.let { timeFormatter.format(Date(it.openedAtMillis)) }
+        ?: "--"
+
+    val tradePnlText = when {
+        exec == null -> "--"
+        exec.state == OrderExecutionState.RESULT_NOT_VERIFIED -> "$0.00 (RESULT NOT VERIFIED)"
+        exec.verifiedPnlUsd != null -> {
+            val prefix = if (exec.verifiedPnlUsd >= 0) "+" else "-"
+            "$prefix$${String.format(Locale.US, "%.2f", abs(exec.verifiedPnlUsd))}"
+        }
+        exec.state == OrderExecutionState.EXECUTION_REJECTED -> "$0.00 (NOT EXECUTED)"
+        else -> "Pending expiry"
+    }
+
+    val headerTitle = when {
+        limitHit -> "SESSION LOSS LIMIT REACHED"
+        exec?.state == OrderExecutionState.EXECUTION_REJECTED -> "ORDER NOT EXECUTED"
+        exec?.state == OrderExecutionState.RESULT_NOT_VERIFIED -> "RESULT NOT VERIFIED"
+        exec?.state == OrderExecutionState.TRADE_ACTIVE || exec?.state == OrderExecutionState.EXECUTION_CONFIRMED -> "TRADE PLACED"
+        exec?.state == OrderExecutionState.TRADE_RESULT_CONFIRMED -> "TRADE RESULT CONFIRMED"
+        settings.autoTradeEnabled -> "AUTO TRADING ACTIVE"
+        else -> "EXECUTION STATUS"
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1058,7 +1099,7 @@ fun FloatingAutoTradeStatusCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (limitHit) "SESSION LOSS LIMIT REACHED" else "AUTO TRADING ACTIVE",
+                    text = headerTitle,
                     style = MaterialTheme.typography.labelLarge,
                     color = borderColor,
                     fontWeight = FontWeight.ExtraBold,
@@ -1080,18 +1121,26 @@ fun FloatingAutoTradeStatusCard(
                 }
             }
 
-            SignalMetricRow("CURRENT ASSET", sessionState.currentAsset)
-            SignalMetricRow("CURRENT TIMEFRAME", sessionState.currentTimeframe)
-            SignalMetricRow("TRADE EXPIRY", sessionState.currentExpiry)
-            SignalMetricRow("TRADE AMOUNT", "$${String.format(Locale.US, "%.2f", settings.maxTradeAmountUsd)}")
+            SignalMetricRow("EXECUTION STATE", exec?.state?.label ?: "MONITORING")
+            SignalMetricRow("EXECUTION STATUS", exec?.statusBanner ?: sessionState.nextSignalStatus)
+            if (exec != null) {
+                SignalMetricRow("ORDER ACTION", "${exec.mappedAction} • ${exec.assetName}")
+                SignalMetricRow("ACTUAL TRADE AMOUNT", "$${String.format(Locale.US, "%.2f", exec.tradeAmountUsd)}")
+                SignalMetricRow("CONFIRMED ENTRY TIME", entryTimeText)
+                SignalMetricRow("CONFIRMED EXPIRY", exec.confirmedExpiryLabel)
+                SignalMetricRow("ACTUAL TRADE P/L", tradePnlText)
+                if (!exec.failureReason.isNullOrBlank()) {
+                    SignalMetricRow("FAILURE REASON", exec.failureReason)
+                }
+            } else {
+                SignalMetricRow("CURRENT ASSET", sessionState.currentAsset)
+                SignalMetricRow("CURRENT TIMEFRAME", sessionState.currentTimeframe)
+                SignalMetricRow("TRADE EXPIRY", sessionState.currentExpiry)
+                SignalMetricRow("TRADE AMOUNT", "$${String.format(Locale.US, "%.2f", settings.maxTradeAmountUsd)}")
+            }
             SignalMetricRow("SESSION LOSS LIMIT", "$${String.format(Locale.US, "%.2f", settings.dailyLossLimitUsd)}")
-            SignalMetricRow("CURRENT SESSION P/L", pnlFormatted)
+            SignalMetricRow("CUMULATIVE SESSION P/L", pnlFormatted)
             SignalMetricRow("TRADES / CONSEC LOSS", "${sessionState.tradesExecuted} • ${sessionState.consecutiveLosses}/${settings.maxConsecutiveLosses}")
-            SignalMetricRow(
-                "NEXT SIGNAL STATUS",
-                pendingDemoTrade?.let { "Open DEMO ${it.direction.actionTitle} (${it.expiryLabel})" }
-                    ?: sessionState.nextSignalStatus
-            )
 
             Spacer(Modifier.height(2.dp))
             if (limitHit) {

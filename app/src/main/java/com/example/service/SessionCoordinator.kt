@@ -3,6 +3,7 @@ package com.example.service
 import com.example.domain.model.AnalysisProgress
 import com.example.domain.model.PendingDemoTrade
 import com.example.domain.model.ScanStage
+import com.example.domain.model.TradeExecutionRecord
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.trading.AutoTradeDecision
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,9 @@ object SessionCoordinator {
 
     private val _pendingDemoTrade = MutableStateFlow<PendingDemoTrade?>(null)
     val pendingDemoTrade: StateFlow<PendingDemoTrade?> = _pendingDemoTrade.asStateFlow()
+
+    private val _latestExecutionRecord = MutableStateFlow<TradeExecutionRecord?>(null)
+    val latestExecutionRecord: StateFlow<TradeExecutionRecord?> = _latestExecutionRecord.asStateFlow()
 
     private val _manualConfirmPrompt = MutableStateFlow<AutoTradeDecision.ManualConfirmationRequired?>(null)
     val manualConfirmPrompt: StateFlow<AutoTradeDecision.ManualConfirmationRequired?> = _manualConfirmPrompt.asStateFlow()
@@ -135,6 +139,10 @@ object SessionCoordinator {
 
     fun setPendingDemoTrade(trade: PendingDemoTrade?) {
         _pendingDemoTrade.value = trade
+    }
+
+    fun setLatestExecutionRecord(record: TradeExecutionRecord?) {
+        _latestExecutionRecord.value = record
     }
 
     fun setManualConfirmPrompt(prompt: AutoTradeDecision.ManualConfirmationRequired?) {

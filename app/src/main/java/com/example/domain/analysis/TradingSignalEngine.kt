@@ -474,6 +474,7 @@ class TradingSignalEngine(
             secondaryVerificationStatus = aiOutput.secondaryVerificationStatus,
             ocrDetectedPrice = ocr.latestPriceLabel,
             entryPrice = entryPriceNumeric,
+            verifiedPayoutRate = ocr.verifiedPayoutPercent?.let { it / 100.0 },
             countdownAtScan = ocr.countdown.rawLabel,
             isDemoMode = isDemoMode,
             backtestOutcome = "PENDING",

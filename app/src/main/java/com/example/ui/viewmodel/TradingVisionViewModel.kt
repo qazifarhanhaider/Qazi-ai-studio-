@@ -22,14 +22,18 @@ import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ExecutionLogItem
 import com.example.domain.model.LaserBeamIntensity
+import com.example.domain.model.OrderExecutionState
 import com.example.domain.model.PendingDemoTrade
 import com.example.domain.model.ScanStage
 import com.example.domain.model.SignalDirection
+import com.example.domain.model.TradeExecutionRecord
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
 import com.example.domain.trading.AutoTradeDecision
-import com.example.domain.trading.AutoTradeGuard
-import com.example.domain.trading.DemoTradeManager
+import com.example.domain.trading.DemoModeExecutionAdapter
+import com.example.domain.trading.LivePlatformExecutionAdapter
+import com.example.domain.trading.OrderExecutionEngine
+import com.example.domain.trading.OrderExecutionOutcome
 import com.example.service.SessionCoordinator
 import com.example.service.TradingVisionService
 import kotlinx.coroutines.CancellationException
@@ -115,6 +119,61 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     init {
         refreshPermissions(application)
+        recoverSessionAfterRestart()
+    }
+
+    private fun recoverSessionAfterRestart() {
+        viewModelScope.launch {
+            val settings = prefsRepo.userSettings.first()
+            val session = prefsRepo.autoTradeSession.first()
+            val activeExec = session.activeExecution
+            if (activeExec != null && activeExec.state == OrderExecutionState.TRADE_ACTIVE) {
+                val now = System.currentTimeMillis()
+                val expiryAt = activeExec.expiryAtMillis ?: activeExec.requestedAtMillis
+                if (now >= expiryAt) {
+                    // Active trade expired while app was closed -> cannot verify exit price without live feed -> RESULT NOT VERIFIED ($0.00)
+                    val adapter = if (activeExec.isDemoMode) DemoModeExecutionAdapter() else LivePlatformExecutionAdapter()
+                    val settlement = OrderExecutionEngine.settleActiveOrder(
+                        order = activeExec,
+                        adapter = adapter,
+                        latestObservedPrice = null,
+                        nowMillis = now
+                    )
+                    prefsRepo.recordTradeSettled(
+                        pnlDeltaUsd = 0.0,
+                        isWin = false,
+                        isLoss = false,
+                        settledAtMillis = now,
+                        sessionLossLimitUsd = settings.dailyLossLimitUsd,
+                        settledRecord = settlement.updatedRecord
+                    )
+                    signalRepo.logExecutionAttempt(settlement.logItem)
+                    SessionCoordinator.setLatestExecutionRecord(settlement.updatedRecord)
+                    _inAppStatusNote.value = "Recovered expired trade -> RESULT NOT VERIFIED ($0.00)"
+                } else {
+                    val pending = PendingDemoTrade(
+                        id = activeExec.signalId,
+                        orderId = activeExec.orderId,
+                        signalKey = activeExec.signalKey,
+                        assetName = activeExec.assetName,
+                        direction = activeExec.direction,
+                        mappedAction = activeExec.mappedAction,
+                        amountUsd = activeExec.tradeAmountUsd,
+                        entryPrice = activeExec.entryPrice ?: 0.0,
+                        expiryLabel = activeExec.confirmedExpiryLabel,
+                        openedAtMillis = activeExec.confirmedEntryTimeMillis ?: activeExec.requestedAtMillis,
+                        settleAtMillis = expiryAt,
+                        verifiedPayoutRate = activeExec.verifiedPayoutRate
+                    )
+                    _inAppPendingDemoTrade.value = pending
+                    SessionCoordinator.setPendingDemoTrade(pending)
+                    SessionCoordinator.setLatestExecutionRecord(activeExec)
+                    _inAppStatusNote.value = "Restored active trade: ${activeExec.mappedAction} ${activeExec.assetName}"
+                }
+            } else if (session.latestExecution != null) {
+                SessionCoordinator.setLatestExecutionRecord(session.latestExecution)
+            }
+        }
     }
 
     fun refreshPermissions(context: Context = getApplication()) {
@@ -155,7 +214,7 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     fun emergencyStopAll(context: Context) {
         viewModelScope.launch {
-            prefsRepo.setAutoTradeEnabled(false)
+            prefsRepo.clearActiveExecutionForEmergencyStop()
             _inAppPendingDemoTrade.value = null
             _inAppManualConfirm.value = null
             _inAppStatusNote.value = "EMERGENCY STOP activated"
@@ -178,10 +237,12 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     fun stopAutoTradeSessionOnly() {
         viewModelScope.launch {
-            prefsRepo.setAutoTradeEnabled(false)
+            prefsRepo.clearActiveExecutionForEmergencyStop()
             _inAppPendingDemoTrade.value = null
             _inAppManualConfirm.value = null
-            _inAppStatusNote.value = "Auto Trade stopped by user"
+            SessionCoordinator.setPendingDemoTrade(null)
+            SessionCoordinator.setManualConfirmPrompt(null)
+            _inAppStatusNote.value = "EMERGENCY STOP — Auto Trade halted"
             signalRepo.logExecutionAttempt(
                 ExecutionLogItem(
                     timestampMillis = System.currentTimeMillis(),
@@ -220,46 +281,61 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                     (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN)
                 ) {
                     val session = prefsRepo.autoTradeSession.first()
-                    val decision = AutoTradeGuard.evaluateExecution(
+                    val adapter = if (settings.isDemoMode) {
+                        DemoModeExecutionAdapter(platformReady = true)
+                    } else {
+                        LivePlatformExecutionAdapter(authorizedBrokerApiClient = null)
+                    }
+                    when (val outcome = OrderExecutionEngine.executeValidatedSignal(
                         signal = result,
                         settings = settings,
-                        todayLossUsd = session.cumulativeNetLossUsd,
-                        lastOrderTimestampMillis = session.lastOrderTimestampMillis,
-                        lastOrderAsset = session.lastOrderAsset,
-                        nowMillis = System.currentTimeMillis(),
-                        sessionState = session
-                    )
-                    when (decision) {
-                        is AutoTradeDecision.Blocked -> {
-                            signalRepo.logExecutionAttempt(decision.logItem)
-                            _inAppStatusNote.value = decision.reason
-                            if (decision.triggersSessionLossLock) {
+                        sessionState = session,
+                        adapter = adapter,
+                        nowMillis = System.currentTimeMillis()
+                    )) {
+                        is OrderExecutionOutcome.BlockedByGuard -> {
+                            signalRepo.logExecutionAttempt(outcome.logItem)
+                            _inAppStatusNote.value = outcome.reason
+                            if (outcome.triggersSessionLossLock) {
                                 prefsRepo.setAutoTradeEnabled(false)
                             }
                         }
-                        is AutoTradeDecision.ManualConfirmationRequired -> {
-                            signalRepo.logExecutionAttempt(decision.logItem)
-                            _inAppManualConfirm.value = decision
-                            _inAppStatusNote.value = "Manual confirmation required"
-                        }
-                        is AutoTradeDecision.ReadyForDemoExecution -> {
-                            if (_inAppPendingDemoTrade.value == null) {
-                                val now = System.currentTimeMillis()
-                                val trade = DemoTradeManager.createPendingDemoTrade(
-                                    signal = result,
-                                    amountUsd = decision.logItem.amountUsd,
-                                    openedAtMillis = now
-                                )
-                                prefsRepo.recordTradeOpened(result.assetName, now)
-                                signalRepo.logExecutionAttempt(decision.logItem)
-                                _inAppPendingDemoTrade.value = trade
-                                _inAppStatusNote.value = "Demo ${result.direction.actionTitle} $${String.format("%.2f", trade.amountUsd)} opened"
+                        is OrderExecutionOutcome.Rejected -> {
+                            prefsRepo.recordOrderRejected(outcome.record)
+                            SessionCoordinator.setLatestExecutionRecord(outcome.record)
+                            signalRepo.logExecutionAttempt(outcome.logItem)
+                            _inAppStatusNote.value = outcome.record.failureReason ?: "ORDER NOT EXECUTED"
+                            if (outcome.requiresManualFallback) {
+                                prefsRepo.setAutoTradeEnabled(false)
+                                _inAppManualConfirm.value = outcome.manualPrompt
                             }
                         }
-                        is AutoTradeDecision.ReadyForAuthorizedBroker -> {
-                            prefsRepo.recordTradeOpened(result.assetName, System.currentTimeMillis())
-                            signalRepo.logExecutionAttempt(decision.logItem)
-                            _inAppStatusNote.value = "Authorized broker order dispatched"
+                        is OrderExecutionOutcome.Executed -> {
+                            val rec = outcome.record
+                            val pending = PendingDemoTrade(
+                                id = rec.signalId,
+                                orderId = rec.orderId,
+                                signalKey = rec.signalKey,
+                                assetName = rec.assetName,
+                                direction = rec.direction,
+                                mappedAction = rec.mappedAction,
+                                amountUsd = rec.tradeAmountUsd,
+                                entryPrice = rec.entryPrice ?: 0.0,
+                                expiryLabel = rec.confirmedExpiryLabel,
+                                openedAtMillis = rec.confirmedEntryTimeMillis ?: rec.requestedAtMillis,
+                                settleAtMillis = rec.expiryAtMillis ?: rec.requestedAtMillis,
+                                verifiedPayoutRate = rec.verifiedPayoutRate
+                            )
+                            prefsRepo.recordTradeOpened(
+                                asset = rec.assetName,
+                                timestampMillis = rec.confirmedEntryTimeMillis ?: rec.requestedAtMillis,
+                                signalKey = rec.signalKey,
+                                executionRecord = rec
+                            )
+                            signalRepo.logExecutionAttempt(outcome.logItem)
+                            _inAppPendingDemoTrade.value = pending
+                            SessionCoordinator.setLatestExecutionRecord(rec)
+                            _inAppStatusNote.value = "TRADE PLACED • ${rec.mappedAction} $${String.format("%.2f", rec.tradeAmountUsd)} on ${rec.assetName}"
                         }
                     }
                 } else if (result.direction == SignalDirection.WAIT || result.direction == SignalDirection.NO_TRADE) {
@@ -279,38 +355,59 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun settleInAppDemoTrade(exitPrice: Double) {
+    fun settleInAppDemoTrade(exitPrice: Double?, sourceVerifiedPnlUsd: Double? = null) {
         val trade = _inAppPendingDemoTrade.value ?: return
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val settings = prefsRepo.userSettings.first()
-            val settlement = DemoTradeManager.settleDemoTrade(trade, exitPrice)
-            if (trade.id > 0L) {
+            val session = prefsRepo.autoTradeSession.first()
+            val activeRecord = session.activeExecution ?: TradeExecutionRecord(
+                orderId = trade.orderId.ifBlank { "ORD-${trade.id}-${trade.openedAtMillis}" },
+                signalId = trade.id,
+                signalKey = trade.signalKey,
+                state = OrderExecutionState.TRADE_ACTIVE,
+                assetName = trade.assetName,
+                timeframeLabel = session.currentTimeframe,
+                direction = trade.direction,
+                mappedAction = trade.mappedAction,
+                tradeAmountUsd = trade.amountUsd,
+                isDemoMode = settings.isDemoMode,
+                executionSource = "Demo Execution Engine",
+                requestedAtMillis = trade.openedAtMillis,
+                confirmedEntryTimeMillis = trade.openedAtMillis,
+                confirmedExpiryLabel = trade.expiryLabel,
+                expiryAtMillis = trade.settleAtMillis,
+                entryPrice = trade.entryPrice,
+                verifiedPayoutRate = trade.verifiedPayoutRate
+            )
+
+            val settlement = OrderExecutionEngine.settleActiveOrder(
+                order = activeRecord,
+                adapter = DemoModeExecutionAdapter(platformReady = true),
+                latestObservedPrice = exitPrice,
+                sourceVerifiedPnlUsd = sourceVerifiedPnlUsd,
+                nowMillis = now
+            )
+
+            if (trade.id > 0L && exitPrice != null && settlement.verified) {
                 signalRepo.evaluateAgainstMarketPrice(trade.id, exitPrice)
             }
             val updated = prefsRepo.recordTradeSettled(
-                pnlDeltaUsd = settlement.pnlDeltaUsd,
+                pnlDeltaUsd = settlement.actualPnlUsd,
                 isWin = settlement.isWin,
                 isLoss = settlement.isLoss,
                 settledAtMillis = now,
-                sessionLossLimitUsd = settings.dailyLossLimitUsd
+                sessionLossLimitUsd = settings.dailyLossLimitUsd,
+                settledRecord = settlement.updatedRecord
             )
-            signalRepo.logExecutionAttempt(
-                ExecutionLogItem(
-                    timestampMillis = now,
-                    assetName = trade.assetName,
-                    expiryLabel = trade.expiryLabel,
-                    signalDirection = "${trade.direction.actionTitle} (DEMO)",
-                    amountUsd = trade.amountUsd,
-                    status = "DEMO_${settlement.outcome}",
-                    reason = "Demo trade settled ${settlement.outcome} (${String.format("%+.2f", settlement.pnlDeltaUsd)} USD)"
-                )
-            )
+            signalRepo.logExecutionAttempt(settlement.logItem)
             _inAppPendingDemoTrade.value = null
-            _inAppStatusNote.value = if (updated.sessionLossLimitReached) {
-                "SESSION LOSS LIMIT REACHED"
-            } else {
-                "Demo ${settlement.outcome} (${String.format("%+.2f", settlement.pnlDeltaUsd)})"
+            SessionCoordinator.setPendingDemoTrade(null)
+            SessionCoordinator.setLatestExecutionRecord(settlement.updatedRecord)
+            _inAppStatusNote.value = when {
+                updated.sessionLossLimitReached -> "SESSION LOSS LIMIT REACHED"
+                !settlement.verified -> "RESULT NOT VERIFIED ($0.00)"
+                else -> "${settlement.updatedRecord.outcomeLabel} (${String.format("%+.2f", settlement.actualPnlUsd)})"
             }
         }
     }

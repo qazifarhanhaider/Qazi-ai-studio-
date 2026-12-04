@@ -47,10 +47,11 @@ object AutoTradeGuard {
         // Strictly fixed amount — NO Martingale doubling after any loss!
         val fixedTradeAmount = settings.maxTradeAmountUsd.coerceIn(1.0, 10000.0)
         val mappedAction = when (signal.direction) {
-            SignalDirection.BUY_UP -> "BUY / CALL"
-            SignalDirection.SELL_DOWN -> "SELL / PUT"
+            SignalDirection.BUY_UP -> "BUY"
+            SignalDirection.SELL_DOWN -> "SELL"
             else -> signal.direction.actionTitle
         }
+        val signalKey = DemoTradeManager.buildSignalKey(signal, nowMillis)
 
         val baseLog = ExecutionLogItem(
             timestampMillis = nowMillis,
@@ -83,6 +84,9 @@ object AutoTradeGuard {
 
         if (!settings.autoTradeEnabled) {
             return block("Auto Trade is OFF (Analysis-only mode)")
+        }
+        if (sessionState.activeExecution != null) {
+            return block("Active order already open (${sessionState.activeExecution.orderId}) — duplicate order prevented")
         }
         if (signal.assetNeedsVerification || signal.assetName == "UNKNOWN ASSET") {
             return block("Asset pair is UNKNOWN ASSET — verification required")
@@ -126,6 +130,10 @@ object AutoTradeGuard {
             return block("Post-loss cooldown active (${remainSec}s remaining)")
         }
 
+        if (sessionState.lastOrderSignalKey != null && sessionState.lastOrderSignalKey == signalKey) {
+            return block("Duplicate order prevented for signal setup $signalKey")
+        }
+
         val effectiveLastOrderTs = lastOrderTimestampMillis ?: sessionState.lastOrderTimestampMillis
         val effectiveLastAsset = lastOrderAsset ?: sessionState.lastOrderAsset
         if (effectiveLastAsset == signal.assetName &&
@@ -135,12 +143,12 @@ object AutoTradeGuard {
             return block("Duplicate order prevented for ${signal.assetName}")
         }
 
-        // Demo Mode -> Verified Simulated Demo Trade Execution
+        // Demo Mode -> Verified Simulated Demo Trade Execution Adapter
         if (settings.isDemoMode) {
             return AutoTradeDecision.ReadyForDemoExecution(
                 baseLog.copy(
-                    status = "DEMO_EXECUTED",
-                    reason = "Demo $mappedAction verified on ${signal.assetName} (${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)}, score ${signal.signalScore}/100)"
+                    status = "EXECUTION_REQUESTED",
+                    reason = "Demo $mappedAction requested on ${signal.assetName} (${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)}, score ${signal.signalScore}/100)"
                 )
             )
         }
@@ -150,18 +158,18 @@ object AutoTradeGuard {
             return block("Real Money mode requires explicit user confirmation")
         }
         if (!settings.authorizedBrokerConnected) {
-            val msg = "No authorized broker API connected — use manual confirmation ($mappedAction on ${signal.assetName}, ${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)})"
+            val msg = "ORDER NOT EXECUTED: Trading platform does not authorize automated UI interaction and no supported broker API is connected — use manual confirmation ($mappedAction on ${signal.assetName}, ${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)})"
             return AutoTradeDecision.ManualConfirmationRequired(
                 reason = msg,
                 mappedActionLabel = mappedAction,
-                logItem = baseLog.copy(status = "MANUAL_CONFIRM_REQUIRED", reason = msg)
+                logItem = baseLog.copy(status = "EXECUTION_REJECTED", reason = msg)
             )
         }
 
         return AutoTradeDecision.ReadyForAuthorizedBroker(
             baseLog.copy(
-                status = "DISPATCHED_TO_API",
-                reason = "Authorized API $mappedAction verified on ${signal.assetName} (${signal.detectedExpiryLabel})"
+                status = "EXECUTION_REQUESTED",
+                reason = "Authorized API $mappedAction requested on ${signal.assetName} (${signal.detectedExpiryLabel})"
             )
         )
     }

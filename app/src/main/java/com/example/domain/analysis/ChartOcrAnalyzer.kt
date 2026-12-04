@@ -23,6 +23,7 @@ data class OcrChartExtraction(
     val detectedExpiryLabel: String? = null,
     val visiblePrices: List<Double> = emptyList(),
     val latestPriceLabel: String? = null,
+    val verifiedPayoutPercent: Double? = null,
     val indicatorMentions: List<String> = emptyList(),
     val countdown: CountdownInfo = CountdownInfo(),
     val rawLinesCount: Int = 0,
@@ -199,7 +200,10 @@ open class ChartOcrAnalyzer {
             extractPriceScaleTicks(fullLines)
         }
 
-        // 5. Indicator label extraction
+        // 5. Verified broker payout extraction ONLY when explicitly printed on UI (e.g. "84%", "92%")
+        val verifiedPayoutPct = extractVerifiedPayoutPercent(headerLines + bottomLines + rightLines)
+
+        // 6. Indicator label extraction
         val indicatorMentions = allLines.filter { line ->
             val u = line.uppercase()
             "RSI" in u || "MACD" in u || "EMA" in u || "SMA" in u || "BOLL" in u || "ATR" in u || "STOCH" in u
@@ -213,11 +217,26 @@ open class ChartOcrAnalyzer {
             detectedExpiryLabel = detectedExpiryLabel,
             visiblePrices = cleanPrices,
             latestPriceLabel = cleanPrices.lastOrNull()?.toString(),
+            verifiedPayoutPercent = verifiedPayoutPct,
             indicatorMentions = indicatorMentions,
             countdown = countdown,
             rawLinesCount = allLines.size,
             ocrError = capturedError
         )
+    }
+
+    internal fun extractVerifiedPayoutPercent(lines: List<String>): Double? {
+        val payoutRegex = Regex("""\b([5-9]\d)\s*%""")
+        for (line in lines) {
+            val upper = line.uppercase()
+            if ("BATTERY" in upper || "ZOOM" in upper) continue
+            val match = payoutRegex.find(upper) ?: continue
+            val pct = match.groupValues[1].toIntOrNull() ?: continue
+            if (pct in 50..98) {
+                return pct.toDouble()
+            }
+        }
+        return null
     }
 
     private suspend fun runOcrOnCrop(

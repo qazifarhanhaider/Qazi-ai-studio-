@@ -835,10 +835,10 @@ object ChartVisionProcessor {
         val b = Color.blue(color)
         if (abs(r - bg.r) <= 18 && abs(g - bg.g) <= 18 && abs(b - bg.b) <= 18) return 0
         return when {
-            // Standard green or TradingView/PocketOption teal-green (#26A69A / #089981 / #00E676) while excluding cyan text (b > g)
-            g > r + 20 && g >= b - 4 && g > 68 -> 1
+            // Standard green or TradingView/PocketOption teal-green (#26A69A / #089981 / #00E676 / #19B562) while excluding cyan text (b > g)
+            g > r + 16 && g >= b - 6 && g > 54 -> 1
             // Standard red or coral-red (#EF5350 / #F23645 / #FF3D71)
-            r > g + 20 && r > b + 8 && r > 72 -> -1
+            r > g + 16 && r > b + 6 && r > 58 -> -1
             else -> 0
         }
     }

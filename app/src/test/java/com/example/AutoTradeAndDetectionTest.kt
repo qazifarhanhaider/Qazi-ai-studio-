@@ -228,7 +228,7 @@ class AutoTradeAndDetectionTest {
     }
 
     @Test
-    fun `demo trade manager parses expiries accurately and settles win loss without martingale`() {
+    fun `demo trade manager parses expiries, requires verified payout or settlement, and never assumes 0_82`() {
         assertEquals(30_000L, DemoTradeManager.parseExpiryDurationMillis("30s"))
         assertEquals(60_000L, DemoTradeManager.parseExpiryDurationMillis("00:01:00"))
         assertEquals(300_000L, DemoTradeManager.parseExpiryDurationMillis("5m"))
@@ -258,15 +258,47 @@ class AutoTradeAndDetectionTest {
             modelUsed = "Local",
             secondaryVerificationStatus = "Complete"
         )
-        val trade = DemoTradeManager.createPendingDemoTrade(signal, amountUsd = 1.0, openedAtMillis = 1_000_000L)
-        val win = DemoTradeManager.settleDemoTrade(trade, exitPrice = 1.1010)
-        assertEquals("WIN", win.outcome)
-        assertEquals(0.82, win.pnlDeltaUsd, 1e-6)
-        assertTrue(win.isWin)
+        val unverifiedTrade = DemoTradeManager.createPendingDemoTrade(signal, amountUsd = 1.0, openedAtMillis = 1_000_000L)
 
-        val loss = DemoTradeManager.settleDemoTrade(trade, exitPrice = 1.0990)
+        // 1. WIN without verified payout rate from supported source MUST NOT assume 0.82 -> RESULT NOT VERIFIED ($0.00)
+        val unverifiedWin = DemoTradeManager.settleDemoTrade(unverifiedTrade, exitPrice = 1.1010)
+        assertEquals("RESULT NOT VERIFIED", unverifiedWin.outcome)
+        assertEquals(0.0, unverifiedWin.pnlDeltaUsd, 1e-6)
+        assertTrue(!unverifiedWin.verified)
+
+        // 2. Missing exit price -> RESULT NOT VERIFIED ($0.00)
+        val missingExit = DemoTradeManager.settleDemoTrade(unverifiedTrade, exitPrice = null)
+        assertEquals("RESULT NOT VERIFIED", missingExit.outcome)
+        assertEquals(0.0, missingExit.pnlDeltaUsd, 1e-6)
+        assertTrue(!missingExit.verified)
+
+        // 3. Verified payout from supported source (e.g. 85%) -> exact verified WIN profit
+        val verifiedTrade = DemoTradeManager.createPendingDemoTrade(
+            signal.copy(verifiedPayoutRate = 0.85),
+            amountUsd = 1.0,
+            openedAtMillis = 1_000_000L
+        )
+        val win = DemoTradeManager.settleDemoTrade(verifiedTrade, exitPrice = 1.1010)
+        assertEquals("WIN", win.outcome)
+        assertEquals(0.85, win.pnlDeltaUsd, 1e-6)
+        assertTrue(win.isWin)
+        assertTrue(win.verified)
+
+        // 4. Explicit source-verified settlement P/L overrides calculation cleanly
+        val directSettled = DemoTradeManager.settleDemoTrade(
+            unverifiedTrade,
+            exitPrice = 1.1010,
+            sourceVerifiedPnlUsd = 0.90
+        )
+        assertEquals("WIN", directSettled.outcome)
+        assertEquals(0.90, directSettled.pnlDeltaUsd, 1e-6)
+        assertTrue(directSettled.verified)
+
+        // 5. Verified exit below entry -> LOSS (-$1.00)
+        val loss = DemoTradeManager.settleDemoTrade(verifiedTrade, exitPrice = 1.0990)
         assertEquals("LOSS", loss.outcome)
         assertEquals(-1.0, loss.pnlDeltaUsd, 1e-6)
         assertTrue(loss.isLoss)
+        assertTrue(loss.verified)
     }
 }

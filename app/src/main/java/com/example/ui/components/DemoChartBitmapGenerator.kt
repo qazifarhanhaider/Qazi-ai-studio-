@@ -14,12 +14,13 @@ enum class DemoScenario(
     val label: String,
     val embeddedAsset: String,
     val embeddedTimeframe: ChartTimeframe,
-    val embeddedExpiry: String?
+    val embeddedExpiry: String?,
+    val embeddedPayoutPercent: Int? = null
 ) {
-    USD_JPY_BULLISH("USD/JPY Breakout", "USD/JPY", ChartTimeframe.M1, "1m"),
-    EUR_USD_BEARISH("EUR/USD Rejection", "EUR/USD", ChartTimeframe.M5, "5m"),
-    USD_INR_RANGE("USD/INR Range", "USD/INR (OTC)", ChartTimeframe.S30, null),
-    GBP_USD_REVERSAL("GBP/USD Reversal", "GBP/USD", ChartTimeframe.M15, "3m")
+    USD_JPY_BULLISH("USD/JPY Breakout", "USD/JPY", ChartTimeframe.M1, "1m", 85),
+    EUR_USD_BEARISH("EUR/USD Rejection", "EUR/USD", ChartTimeframe.M5, "5m", 84),
+    USD_INR_RANGE("USD/INR Range", "USD/INR (OTC)", ChartTimeframe.S30, null, null),
+    GBP_USD_REVERSAL("GBP/USD Reversal", "GBP/USD", ChartTimeframe.M15, "3m", 80)
 }
 
 object DemoChartBitmapGenerator {
@@ -62,6 +63,7 @@ object DemoChartBitmapGenerator {
         timeframe: ChartTimeframe,
         expiryLabel: String?,
         countdownSeconds: Int,
+        payoutPercent: Int? = null,
         width: Int = 1080,
         height: Int = 720
     ): Bitmap {
@@ -116,7 +118,8 @@ object DemoChartBitmapGenerator {
             textSize = 32f
             isFakeBoldText = true
         }
-        canvas.drawText("$asset  ${timeframe.code}", 40f, 52f, headerPaint)
+        val headerLabel = if (payoutPercent != null) "$asset  ${timeframe.code}  $payoutPercent%" else "$asset  ${timeframe.code}"
+        canvas.drawText(headerLabel, 40f, 52f, headerPaint)
 
         if (!expiryLabel.isNullOrBlank()) {
             val expPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -124,7 +127,7 @@ object DemoChartBitmapGenerator {
                 textSize = 25f
                 isFakeBoldText = true
             }
-            canvas.drawText("Expiry: $expiryLabel", width * 0.45f, 52f, expPaint)
+            canvas.drawText("Expiry: $expiryLabel", width * 0.48f, 52f, expPaint)
         }
 
         val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

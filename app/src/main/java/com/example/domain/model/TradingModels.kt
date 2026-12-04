@@ -303,10 +303,52 @@ data class TradingSignalResult(
     val ocrDetectedPrice: String? = null,
     val entryPrice: Double? = null,
     val evaluatedExitPrice: Double? = null,
+    val verifiedPayoutRate: Double? = null,
     val countdownAtScan: String? = null,
     val isDemoMode: Boolean = true,
     val backtestOutcome: String = "PENDING",
     val strengthCategory: String = "0–29 (No Signal)"
+)
+
+@Serializable
+enum class OrderExecutionState(val label: String) {
+    SIGNAL_GENERATED("SIGNAL_GENERATED"),
+    EXECUTION_REQUESTED("EXECUTION_REQUESTED"),
+    EXECUTION_CONFIRMED("EXECUTION_CONFIRMED"),
+    EXECUTION_REJECTED("EXECUTION_REJECTED"),
+    TRADE_ACTIVE("TRADE_ACTIVE"),
+    TRADE_COMPLETED("TRADE_COMPLETED"),
+    TRADE_RESULT_CONFIRMED("TRADE_RESULT_CONFIRMED"),
+    RESULT_NOT_VERIFIED("RESULT_NOT_VERIFIED")
+}
+
+@Serializable
+data class TradeExecutionRecord(
+    val orderId: String,
+    val signalId: Long,
+    val signalKey: String,
+    val state: OrderExecutionState,
+    val stateHistory: List<OrderExecutionState> = listOf(state),
+    val assetName: String,
+    val timeframeLabel: String,
+    val direction: SignalDirection,
+    val mappedAction: String,
+    val tradeAmountUsd: Double,
+    val isDemoMode: Boolean,
+    val executionSource: String,
+    val requestedAtMillis: Long,
+    val confirmedEntryTimeMillis: Long? = null,
+    val confirmedExpiryLabel: String,
+    val expiryAtMillis: Long? = null,
+    val entryPrice: Double? = null,
+    val exitPrice: Double? = null,
+    val verifiedPayoutRate: Double? = null,
+    val verifiedPnlUsd: Double? = null,
+    val payoutVerified: Boolean = false,
+    val outcomeLabel: String = "PENDING",
+    val statusBanner: String = state.label,
+    val failureReason: String? = null,
+    val completedAtMillis: Long? = null
 )
 
 @Serializable
@@ -345,25 +387,33 @@ data class AutoTradeSessionState(
     val sessionLossLimitReached: Boolean = false,
     val lastOrderTimestampMillis: Long? = null,
     val lastOrderAsset: String? = null,
+    val lastOrderSignalKey: String? = null,
     val lastLossTimestampMillis: Long? = null,
     val currentAsset: String = "Scanning...",
     val currentTimeframe: String = "--",
     val currentExpiry: String = "--",
-    val nextSignalStatus: String = "Monitoring chart..."
+    val nextSignalStatus: String = "Monitoring chart...",
+    val activeExecution: TradeExecutionRecord? = null,
+    val latestExecution: TradeExecutionRecord? = null
 ) {
     val cumulativeNetLossUsd: Double
         get() = (-cumulativeSessionPnlUsd).coerceAtLeast(0.0)
 }
 
+@Serializable
 data class PendingDemoTrade(
     val id: Long,
+    val orderId: String = "",
+    val signalKey: String = "",
     val assetName: String,
     val direction: SignalDirection,
+    val mappedAction: String = if (direction == SignalDirection.BUY_UP) "BUY" else "SELL",
     val amountUsd: Double,
     val entryPrice: Double,
     val expiryLabel: String,
     val openedAtMillis: Long,
-    val settleAtMillis: Long
+    val settleAtMillis: Long,
+    val verifiedPayoutRate: Double? = null
 )
 
 data class ExecutionLogItem(

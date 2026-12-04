@@ -130,7 +130,8 @@ fun DemoChartLabScreen(
             asset = selectedScenario.embeddedAsset,
             timeframe = selectedScenario.embeddedTimeframe,
             expiryLabel = selectedScenario.embeddedExpiry,
-            countdownSeconds = countdown
+            countdownSeconds = countdown,
+            payoutPercent = selectedScenario.embeddedPayoutPercent
         )
     }
 
@@ -250,7 +251,8 @@ fun DemoChartLabScreen(
                         asset = selectedScenario.embeddedAsset,
                         timeframe = selectedScenario.embeddedTimeframe,
                         expiryLabel = selectedScenario.embeddedExpiry,
-                        countdownSeconds = countdown
+                        countdownSeconds = countdown,
+                        payoutPercent = selectedScenario.embeddedPayoutPercent
                     )
                     onRunScan(copy)
                 }
@@ -289,7 +291,11 @@ fun DemoChartLabScreen(
                         onDismiss = { showAutoTradeModal = false }
                     )
                 } else {
-                    if (settings.autoTradeEnabled || sessionState.sessionLossLimitReached || pendingDemoTrade != null) {
+                    if (settings.autoTradeEnabled ||
+                        sessionState.sessionLossLimitReached ||
+                        pendingDemoTrade != null ||
+                        sessionState.latestExecution != null
+                    ) {
                         FloatingAutoTradeStatusCard(
                             settings = settings,
                             sessionState = enrichedSession,

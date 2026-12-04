@@ -13,13 +13,21 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AiModelProfile
 import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.LaserBeamIntensity
+import com.example.domain.model.TradeExecutionRecord
 import com.example.domain.model.UserSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "trading_vision_prefs")
 
 class UserPreferencesRepository(private val context: Context) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private object Keys {
         val PRIMARY_MODEL = stringPreferencesKey("primary_model")
@@ -40,7 +48,7 @@ class UserPreferencesRepository(private val context: Context) {
         val MAX_TRADES_PER_SESSION = intPreferencesKey("max_trades_per_session")
         val LOSS_COOLDOWN_SEC = intPreferencesKey("loss_cooldown_sec")
 
-        // Persisted Session Recovery Keys (Section 9 & 12 #14)
+        // Persisted Session Recovery Keys (Section 9 & App Restart Recovery)
         val SESSION_TRADES_EXECUTED = intPreferencesKey("session_trades_executed")
         val SESSION_WINS = intPreferencesKey("session_wins")
         val SESSION_LOSSES = intPreferencesKey("session_losses")
@@ -49,7 +57,10 @@ class UserPreferencesRepository(private val context: Context) {
         val SESSION_LOSS_LIMIT_REACHED = booleanPreferencesKey("session_loss_limit_reached")
         val SESSION_LAST_ORDER_TS = longPreferencesKey("session_last_order_ts")
         val SESSION_LAST_ORDER_ASSET = stringPreferencesKey("session_last_order_asset")
+        val SESSION_LAST_ORDER_SIGNAL_KEY = stringPreferencesKey("session_last_order_signal_key")
         val SESSION_LAST_LOSS_TS = longPreferencesKey("session_last_loss_ts")
+        val ACTIVE_EXECUTION_JSON = stringPreferencesKey("active_execution_json")
+        val LATEST_EXECUTION_JSON = stringPreferencesKey("latest_execution_json")
     }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -84,6 +95,12 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val autoTradeSession: Flow<AutoTradeSessionState> = context.dataStore.data.map { prefs ->
+        val activeExec = prefs[Keys.ACTIVE_EXECUTION_JSON]?.let { raw ->
+            runCatching { json.decodeFromString<TradeExecutionRecord>(raw) }.getOrNull()
+        }
+        val latestExec = prefs[Keys.LATEST_EXECUTION_JSON]?.let { raw ->
+            runCatching { json.decodeFromString<TradeExecutionRecord>(raw) }.getOrNull()
+        }
         AutoTradeSessionState(
             tradesExecuted = prefs[Keys.SESSION_TRADES_EXECUTED] ?: 0,
             wins = prefs[Keys.SESSION_WINS] ?: 0,
@@ -93,7 +110,10 @@ class UserPreferencesRepository(private val context: Context) {
             sessionLossLimitReached = prefs[Keys.SESSION_LOSS_LIMIT_REACHED] ?: false,
             lastOrderTimestampMillis = prefs[Keys.SESSION_LAST_ORDER_TS],
             lastOrderAsset = prefs[Keys.SESSION_LAST_ORDER_ASSET],
-            lastLossTimestampMillis = prefs[Keys.SESSION_LAST_LOSS_TS]
+            lastOrderSignalKey = prefs[Keys.SESSION_LAST_ORDER_SIGNAL_KEY],
+            lastLossTimestampMillis = prefs[Keys.SESSION_LAST_LOSS_TS],
+            activeExecution = activeExec,
+            latestExecution = latestExec ?: activeExec
         )
     }
 
@@ -164,11 +184,37 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.MIN_SIGNAL_STRENGTH] = score.coerceIn(60, 95) }
     }
 
-    suspend fun recordTradeOpened(asset: String, timestampMillis: Long) {
+    suspend fun recordTradeOpened(
+        asset: String,
+        timestampMillis: Long,
+        signalKey: String? = null,
+        executionRecord: TradeExecutionRecord? = null
+    ) {
         context.dataStore.edit { prefs ->
             prefs[Keys.SESSION_TRADES_EXECUTED] = (prefs[Keys.SESSION_TRADES_EXECUTED] ?: 0) + 1
             prefs[Keys.SESSION_LAST_ORDER_TS] = timestampMillis
             prefs[Keys.SESSION_LAST_ORDER_ASSET] = asset
+            if (signalKey != null) {
+                prefs[Keys.SESSION_LAST_ORDER_SIGNAL_KEY] = signalKey
+            }
+            if (executionRecord != null) {
+                val encoded = json.encodeToString(executionRecord)
+                prefs[Keys.ACTIVE_EXECUTION_JSON] = encoded
+                prefs[Keys.LATEST_EXECUTION_JSON] = encoded
+            }
+        }
+    }
+
+    suspend fun recordOrderRejected(executionRecord: TradeExecutionRecord) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LATEST_EXECUTION_JSON] = json.encodeToString(executionRecord)
+        }
+    }
+
+    suspend fun clearActiveExecutionForEmergencyStop() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AUTO_TRADE_ENABLED] = false
+            prefs.remove(Keys.ACTIVE_EXECUTION_JSON)
         }
     }
 
@@ -177,7 +223,8 @@ class UserPreferencesRepository(private val context: Context) {
         isWin: Boolean,
         isLoss: Boolean,
         settledAtMillis: Long,
-        sessionLossLimitUsd: Double
+        sessionLossLimitUsd: Double,
+        settledRecord: TradeExecutionRecord? = null
     ): AutoTradeSessionState {
         var updatedState = AutoTradeSessionState()
         context.dataStore.edit { prefs ->
@@ -199,6 +246,14 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[Keys.SESSION_LOSS_LIMIT_REACHED] = true
                 prefs[Keys.AUTO_TRADE_ENABLED] = false
             }
+            prefs.remove(Keys.ACTIVE_EXECUTION_JSON)
+            if (settledRecord != null) {
+                prefs[Keys.LATEST_EXECUTION_JSON] = json.encodeToString(settledRecord)
+            }
+
+            val latestDecoded = settledRecord ?: prefs[Keys.LATEST_EXECUTION_JSON]?.let {
+                runCatching { json.decodeFromString<TradeExecutionRecord>(it) }.getOrNull()
+            }
 
             updatedState = AutoTradeSessionState(
                 tradesExecuted = prefs[Keys.SESSION_TRADES_EXECUTED] ?: 0,
@@ -209,7 +264,10 @@ class UserPreferencesRepository(private val context: Context) {
                 sessionLossLimitReached = limitHit,
                 lastOrderTimestampMillis = prefs[Keys.SESSION_LAST_ORDER_TS],
                 lastOrderAsset = prefs[Keys.SESSION_LAST_ORDER_ASSET],
-                lastLossTimestampMillis = prefs[Keys.SESSION_LAST_LOSS_TS]
+                lastOrderSignalKey = prefs[Keys.SESSION_LAST_ORDER_SIGNAL_KEY],
+                lastLossTimestampMillis = prefs[Keys.SESSION_LAST_LOSS_TS],
+                activeExecution = null,
+                latestExecution = latestDecoded
             )
         }
         return updatedState
@@ -225,7 +283,10 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.SESSION_LOSS_LIMIT_REACHED] = false
             prefs.remove(Keys.SESSION_LAST_ORDER_TS)
             prefs.remove(Keys.SESSION_LAST_ORDER_ASSET)
+            prefs.remove(Keys.SESSION_LAST_ORDER_SIGNAL_KEY)
             prefs.remove(Keys.SESSION_LAST_LOSS_TS)
+            prefs.remove(Keys.ACTIVE_EXECUTION_JSON)
+            prefs.remove(Keys.LATEST_EXECUTION_JSON)
         }
     }
 }
