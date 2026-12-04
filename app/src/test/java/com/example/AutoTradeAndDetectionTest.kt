@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.domain.analysis.ChartOcrAnalyzer
+import com.example.domain.model.AutoTradeSessionState
+import com.example.domain.model.CandleDataQuality
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.PriceActionSnapshot
 import com.example.domain.model.SignalDirection
@@ -9,6 +11,7 @@ import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
 import com.example.domain.trading.AutoTradeDecision
 import com.example.domain.trading.AutoTradeGuard
+import com.example.domain.trading.DemoTradeManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,7 +52,7 @@ class AutoTradeAndDetectionTest {
     }
 
     @Test
-    fun `auto trade guard defaults off and enforces broker, asset, expiry, loss limit and duplicate checks`() {
+    fun `auto trade guard defaults off and enforces demo vs real safety, score at least 65, session loss limits, and cooldowns`() {
         val now = 1_000_000L
         val validSignal = TradingSignalResult(
             id = 1L,
@@ -59,6 +62,8 @@ class AutoTradeAndDetectionTest {
             timeframe = ChartTimeframe.M1,
             detectedExpiryLabel = "1m",
             direction = SignalDirection.BUY_UP,
+            signalScore = 78,
+            candleQualityTier = CandleDataQuality.GOOD,
             timestampMillis = now,
             marketTrend = "Bullish",
             marketCondition = "Strong Trend",
@@ -72,6 +77,7 @@ class AutoTradeAndDetectionTest {
             priceAction = PriceActionSnapshot(),
             explanation = "Strong confluence",
             dataQuality = "Verified",
+            entryPrice = 152.10,
             modelUsed = "gemini-4-hydrogen",
             secondaryVerificationStatus = "Verified"
         )
@@ -87,21 +93,65 @@ class AutoTradeAndDetectionTest {
         )
         assertTrue(defaultDecision is AutoTradeDecision.Blocked)
 
-        // 2. Enabled without authorized broker blocks execution
-        val noBrokerDecision = AutoTradeGuard.evaluateExecution(
+        // 2. Demo Mode ON + valid >=65 signal -> ReadyForDemoExecution with fixed $1 stake (NO Martingale)
+        val demoReady = AutoTradeGuard.evaluateExecution(
             signal = validSignal,
-            settings = UserSettings(autoTradeEnabled = true, authorizedBrokerConnected = false),
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true),
             todayLossUsd = 0.0,
             lastOrderTimestampMillis = null,
             lastOrderAsset = null,
             nowMillis = now
         )
-        assertTrue(noBrokerDecision is AutoTradeDecision.Blocked)
+        assertTrue(demoReady is AutoTradeDecision.ReadyForDemoExecution)
+        assertEquals(1.0, (demoReady as AutoTradeDecision.ReadyForDemoExecution).logItem.amountUsd, 1e-6)
 
-        // 3. Connected broker + UNKNOWN ASSET blocks execution
+        // 3. Score 40 must NEVER trigger automated trading even in Demo Mode
+        val score40Blocked = AutoTradeGuard.evaluateExecution(
+            signal = validSignal.copy(signalScore = 40),
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true, minAutoTradeSignalStrength = 60),
+            todayLossUsd = 0.0,
+            lastOrderTimestampMillis = null,
+            lastOrderAsset = null,
+            nowMillis = now
+        )
+        assertTrue(score40Blocked is AutoTradeDecision.Blocked)
+
+        // 4. Real Money without explicit confirmation -> Blocked
+        val unconfirmedRealBlocked = AutoTradeGuard.evaluateExecution(
+            signal = validSignal,
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = false, realMoneyConfirmed = false),
+            todayLossUsd = 0.0,
+            lastOrderTimestampMillis = null,
+            lastOrderAsset = null,
+            nowMillis = now
+        )
+        assertTrue(unconfirmedRealBlocked is AutoTradeDecision.Blocked)
+
+        // 5. Real Money confirmed without authorized broker API -> ManualConfirmationRequired (never fake auto fill)
+        val realManualConfirm = AutoTradeGuard.evaluateExecution(
+            signal = validSignal,
+            settings = UserSettings(
+                autoTradeEnabled = true,
+                isDemoMode = false,
+                realMoneyConfirmed = true,
+                authorizedBrokerConnected = false
+            ),
+            todayLossUsd = 0.0,
+            lastOrderTimestampMillis = null,
+            lastOrderAsset = null,
+            nowMillis = now
+        )
+        assertTrue(realManualConfirm is AutoTradeDecision.ManualConfirmationRequired)
+
+        // 6. Connected broker + UNKNOWN ASSET blocks execution
         val unknownAssetDecision = AutoTradeGuard.evaluateExecution(
             signal = validSignal.copy(assetName = "UNKNOWN ASSET", assetNeedsVerification = true),
-            settings = UserSettings(autoTradeEnabled = true, authorizedBrokerConnected = true),
+            settings = UserSettings(
+                autoTradeEnabled = true,
+                isDemoMode = false,
+                realMoneyConfirmed = true,
+                authorizedBrokerConnected = true
+            ),
             todayLossUsd = 0.0,
             lastOrderTimestampMillis = null,
             lastOrderAsset = null,
@@ -109,10 +159,15 @@ class AutoTradeAndDetectionTest {
         )
         assertTrue(unknownAssetDecision is AutoTradeDecision.Blocked)
 
-        // 4. Connected broker + UNKNOWN EXPIRY blocks execution
+        // 7. Connected broker + UNKNOWN EXPIRY blocks execution
         val unknownExpiryDecision = AutoTradeGuard.evaluateExecution(
             signal = validSignal.copy(detectedExpiryLabel = "UNKNOWN EXPIRY"),
-            settings = UserSettings(autoTradeEnabled = true, authorizedBrokerConnected = true),
+            settings = UserSettings(
+                autoTradeEnabled = true,
+                isDemoMode = false,
+                realMoneyConfirmed = true,
+                authorizedBrokerConnected = true
+            ),
             todayLossUsd = 0.0,
             lastOrderTimestampMillis = null,
             lastOrderAsset = null,
@@ -120,21 +175,22 @@ class AutoTradeAndDetectionTest {
         )
         assertTrue(unknownExpiryDecision is AutoTradeDecision.Blocked)
 
-        // 5. Daily loss limit reached blocks execution
+        // 8. Cumulative Session Loss Limit ($2) reached blocks execution & triggers lock
         val lossLimitDecision = AutoTradeGuard.evaluateExecution(
             signal = validSignal,
-            settings = UserSettings(autoTradeEnabled = true, authorizedBrokerConnected = true, dailyLossLimitUsd = 50.0),
-            todayLossUsd = 50.0,
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true, dailyLossLimitUsd = 2.0),
+            todayLossUsd = 2.0,
             lastOrderTimestampMillis = null,
             lastOrderAsset = null,
             nowMillis = now
         )
         assertTrue(lossLimitDecision is AutoTradeDecision.Blocked)
+        assertTrue((lossLimitDecision as AutoTradeDecision.Blocked).triggersSessionLossLock)
 
-        // 6. Duplicate within 45s blocks execution
+        // 9. Duplicate within 45s blocks execution
         val duplicateDecision = AutoTradeGuard.evaluateExecution(
             signal = validSignal,
-            settings = UserSettings(autoTradeEnabled = true, authorizedBrokerConnected = true),
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true),
             todayLossUsd = 0.0,
             lastOrderTimestampMillis = now - 10_000L,
             lastOrderAsset = "USD/JPY",
@@ -142,15 +198,75 @@ class AutoTradeAndDetectionTest {
         )
         assertTrue(duplicateDecision is AutoTradeDecision.Blocked)
 
-        // 7. All checks satisfied -> ReadyForAuthorizedBroker
+        // 10. Post-loss cooldown & consecutive loss cap enforced
+        val cooldownBlocked = AutoTradeGuard.evaluateExecution(
+            signal = validSignal,
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true, lossCooldownSeconds = 90),
+            todayLossUsd = 0.0,
+            lastOrderTimestampMillis = now - 60_000L,
+            lastOrderAsset = "EUR/USD",
+            nowMillis = now,
+            sessionState = AutoTradeSessionState(consecutiveLosses = 1, lastLossTimestampMillis = now - 15_000L)
+        )
+        assertTrue(cooldownBlocked is AutoTradeDecision.Blocked)
+
+        // 11. Authorized broker connected + real mode confirmed + all checks valid -> ReadyForAuthorizedBroker
         val readyDecision = AutoTradeGuard.evaluateExecution(
             signal = validSignal,
-            settings = UserSettings(autoTradeEnabled = true, authorizedBrokerConnected = true),
+            settings = UserSettings(
+                autoTradeEnabled = true,
+                isDemoMode = false,
+                realMoneyConfirmed = true,
+                authorizedBrokerConnected = true
+            ),
             todayLossUsd = 0.0,
             lastOrderTimestampMillis = now - 60_000L,
             lastOrderAsset = "USD/JPY",
             nowMillis = now
         )
         assertTrue(readyDecision is AutoTradeDecision.ReadyForAuthorizedBroker)
+    }
+
+    @Test
+    fun `demo trade manager parses expiries accurately and settles win loss without martingale`() {
+        assertEquals(30_000L, DemoTradeManager.parseExpiryDurationMillis("30s"))
+        assertEquals(60_000L, DemoTradeManager.parseExpiryDurationMillis("00:01:00"))
+        assertEquals(300_000L, DemoTradeManager.parseExpiryDurationMillis("5m"))
+
+        val signal = TradingSignalResult(
+            id = 42L,
+            assetName = "EUR/USD",
+            detectedTimeframeLabel = "1m",
+            timeframe = ChartTimeframe.M1,
+            detectedExpiryLabel = "1m",
+            direction = SignalDirection.BUY_UP,
+            signalScore = 76,
+            timestampMillis = 1_000_000L,
+            marketTrend = "Bullish",
+            marketCondition = "Trending",
+            emaSummary = "Bullish",
+            rsiSummary = "60",
+            macdSummary = "Bullish",
+            priceActionSummary = "Momentum",
+            candlestickPattern = "None",
+            timeframeAgreement = emptyList(),
+            technicalSnapshot = TechnicalSnapshot(candleCount = 36),
+            priceAction = PriceActionSnapshot(),
+            explanation = "Test",
+            dataQuality = "GOOD",
+            entryPrice = 1.1000,
+            modelUsed = "Local",
+            secondaryVerificationStatus = "Complete"
+        )
+        val trade = DemoTradeManager.createPendingDemoTrade(signal, amountUsd = 1.0, openedAtMillis = 1_000_000L)
+        val win = DemoTradeManager.settleDemoTrade(trade, exitPrice = 1.1010)
+        assertEquals("WIN", win.outcome)
+        assertEquals(0.82, win.pnlDeltaUsd, 1e-6)
+        assertTrue(win.isWin)
+
+        val loss = DemoTradeManager.settleDemoTrade(trade, exitPrice = 1.0990)
+        assertEquals("LOSS", loss.outcome)
+        assertEquals(-1.0, loss.pnlDeltaUsd, 1e-6)
+        assertTrue(loss.isLoss)
     }
 }

@@ -1,12 +1,26 @@
 package com.example.domain.trading
 
+import com.example.domain.model.AutoTradeSessionState
+import com.example.domain.model.CandleDataQuality
 import com.example.domain.model.ExecutionLogItem
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
 
 sealed interface AutoTradeDecision {
-    data class Blocked(val reason: String, val logItem: ExecutionLogItem) : AutoTradeDecision
+    data class Blocked(
+        val reason: String,
+        val logItem: ExecutionLogItem,
+        val triggersSessionLossLock: Boolean = false
+    ) : AutoTradeDecision
+
+    data class ManualConfirmationRequired(
+        val reason: String,
+        val mappedActionLabel: String,
+        val logItem: ExecutionLogItem
+    ) : AutoTradeDecision
+
+    data class ReadyForDemoExecution(val logItem: ExecutionLogItem) : AutoTradeDecision
     data class ReadyForAuthorizedBroker(val logItem: ExecutionLogItem) : AutoTradeDecision
 }
 
@@ -14,6 +28,8 @@ object AutoTradeGuard {
 
     private const val DUPLICATE_WINDOW_MS = 45_000L
     private const val MAX_FRAME_AGE_MS = 5_000L
+    private const val HARD_REAL_MONEY_MIN_SCORE = 65
+    private const val HARD_DEMO_MIN_SCORE = 60
 
     fun evaluateExecution(
         signal: TradingSignalResult,
@@ -21,52 +37,132 @@ object AutoTradeGuard {
         todayLossUsd: Double,
         lastOrderTimestampMillis: Long?,
         lastOrderAsset: String?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        sessionState: AutoTradeSessionState = AutoTradeSessionState(
+            cumulativeSessionPnlUsd = -todayLossUsd.coerceAtLeast(0.0),
+            lastOrderTimestampMillis = lastOrderTimestampMillis,
+            lastOrderAsset = lastOrderAsset
+        )
     ): AutoTradeDecision {
-        val amount = settings.maxTradeAmountUsd
+        // Strictly fixed amount — NO Martingale doubling after any loss!
+        val fixedTradeAmount = settings.maxTradeAmountUsd.coerceIn(1.0, 10000.0)
+        val mappedAction = when (signal.direction) {
+            SignalDirection.BUY_UP -> "BUY / CALL"
+            SignalDirection.SELL_DOWN -> "SELL / PUT"
+            else -> signal.direction.actionTitle
+        }
+
         val baseLog = ExecutionLogItem(
             timestampMillis = nowMillis,
             assetName = signal.assetName,
             expiryLabel = signal.detectedExpiryLabel,
-            signalDirection = signal.direction.actionTitle,
-            amountUsd = amount,
+            signalDirection = "$mappedAction (${if (settings.isDemoMode) "DEMO" else "REAL"})",
+            amountUsd = fixedTradeAmount,
             status = "BLOCKED",
             reason = ""
         )
 
-        fun block(reason: String): AutoTradeDecision.Blocked =
-            AutoTradeDecision.Blocked(reason, baseLog.copy(status = "BLOCKED", reason = reason))
+        fun block(reason: String, lockLossLimit: Boolean = false): AutoTradeDecision.Blocked =
+            AutoTradeDecision.Blocked(
+                reason = reason,
+                logItem = baseLog.copy(status = if (lockLossLimit) "SESSION_LOSS_LIMIT_REACHED" else "BLOCKED", reason = reason),
+                triggersSessionLossLock = lockLossLimit
+            )
+
+        if (sessionState.sessionLossLimitReached) {
+            return block("SESSION LOSS LIMIT REACHED — start a new session manually to continue", lockLossLimit = true)
+        }
+
+        val effectiveNetLoss = maxOf(todayLossUsd, sessionState.cumulativeNetLossUsd)
+        if (effectiveNetLoss >= settings.dailyLossLimitUsd - 1e-6) {
+            return block(
+                "SESSION LOSS LIMIT REACHED ($${String.format("%.2f", effectiveNetLoss)} / $${String.format("%.2f", settings.dailyLossLimitUsd)} limit)",
+                lockLossLimit = true
+            )
+        }
 
         if (!settings.autoTradeEnabled) {
             return block("Auto Trade is OFF (Analysis-only mode)")
         }
-        if (!settings.authorizedBrokerConnected) {
-            return block("No authorized broker API connected — manual signal notification only")
-        }
         if (signal.assetNeedsVerification || signal.assetName == "UNKNOWN ASSET") {
             return block("Asset pair is UNKNOWN ASSET — verification required")
         }
-        if (signal.detectedExpiryLabel == "UNKNOWN EXPIRY") {
+        if (signal.timeframeNeedsVerification || signal.detectedTimeframeLabel.contains("UNKNOWN", ignoreCase = true)) {
+            return block("Chart timeframe is UNKNOWN — verification required")
+        }
+        if (signal.expiryNeedsVerification || signal.detectedExpiryLabel == "UNKNOWN EXPIRY") {
             return block("Trade expiry is UNKNOWN EXPIRY — cannot dispatch order")
         }
         if (signal.direction != SignalDirection.BUY_UP && signal.direction != SignalDirection.SELL_DOWN) {
             return block("Signal is ${signal.direction.actionTitle} — no directional order")
         }
+        if (signal.candleQualityTier == CandleDataQuality.INSUFFICIENT || signal.technicalSnapshot.candleCount < 15) {
+            return block("Insufficient validated candles (${signal.technicalSnapshot.candleCount}/15 minimum)")
+        }
+
+        val effectiveMinScore = if (settings.isDemoMode) {
+            maxOf(HARD_DEMO_MIN_SCORE, settings.minAutoTradeSignalStrength)
+        } else {
+            maxOf(HARD_REAL_MONEY_MIN_SCORE, settings.minAutoTradeSignalStrength)
+        }
+        if (signal.signalScore < effectiveMinScore) {
+            return block("Signal strength ${signal.signalScore}/100 is below auto-trade threshold ($effectiveMinScore/100)")
+        }
         if (nowMillis - signal.timestampMillis > MAX_FRAME_AGE_MS) {
-            return block("Chart data delayed (>5s) — order prevented")
+            return block("Chart data stale (>5s old) — execution prevented")
         }
-        if (todayLossUsd >= settings.dailyLossLimitUsd) {
-            return block("Daily loss limit ($${settings.dailyLossLimitUsd}) reached")
+
+        if (sessionState.consecutiveLosses >= settings.maxConsecutiveLosses) {
+            return block("Max consecutive losses (${sessionState.consecutiveLosses}/${settings.maxConsecutiveLosses}) reached")
         }
-        if (lastOrderAsset == signal.assetName &&
-            lastOrderTimestampMillis != null &&
-            (nowMillis - lastOrderTimestampMillis) < DUPLICATE_WINDOW_MS
+        if (sessionState.tradesExecuted >= settings.maxTradesPerSession) {
+            return block("Max trades per session (${sessionState.tradesExecuted}/${settings.maxTradesPerSession}) reached")
+        }
+
+        val lastLossTs = sessionState.lastLossTimestampMillis
+        val cooldownMs = settings.lossCooldownSeconds * 1000L
+        if (lastLossTs != null && (nowMillis - lastLossTs) < cooldownMs) {
+            val remainSec = ((cooldownMs - (nowMillis - lastLossTs)) / 1000L).coerceAtLeast(1L)
+            return block("Post-loss cooldown active (${remainSec}s remaining)")
+        }
+
+        val effectiveLastOrderTs = lastOrderTimestampMillis ?: sessionState.lastOrderTimestampMillis
+        val effectiveLastAsset = lastOrderAsset ?: sessionState.lastOrderAsset
+        if (effectiveLastAsset == signal.assetName &&
+            effectiveLastOrderTs != null &&
+            (nowMillis - effectiveLastOrderTs) < DUPLICATE_WINDOW_MS
         ) {
             return block("Duplicate order prevented for ${signal.assetName}")
         }
 
+        // Demo Mode -> Verified Simulated Demo Trade Execution
+        if (settings.isDemoMode) {
+            return AutoTradeDecision.ReadyForDemoExecution(
+                baseLog.copy(
+                    status = "DEMO_EXECUTED",
+                    reason = "Demo $mappedAction verified on ${signal.assetName} (${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)}, score ${signal.signalScore}/100)"
+                )
+            )
+        }
+
+        // Real Money Mode checks: explicit user confirmation + authorized broker API
+        if (!settings.realMoneyConfirmed) {
+            return block("Real Money mode requires explicit user confirmation")
+        }
+        if (!settings.authorizedBrokerConnected) {
+            val msg = "No authorized broker API connected — use manual confirmation ($mappedAction on ${signal.assetName}, ${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)})"
+            return AutoTradeDecision.ManualConfirmationRequired(
+                reason = msg,
+                mappedActionLabel = mappedAction,
+                logItem = baseLog.copy(status = "MANUAL_CONFIRM_REQUIRED", reason = msg)
+            )
+        }
+
         return AutoTradeDecision.ReadyForAuthorizedBroker(
-            baseLog.copy(status = "DISPATCHED_TO_API", reason = "Authorized API order verified")
+            baseLog.copy(
+                status = "DISPATCHED_TO_API",
+                reason = "Authorized API $mappedAction verified on ${signal.assetName} (${signal.detectedExpiryLabel})"
+            )
         )
     }
 }

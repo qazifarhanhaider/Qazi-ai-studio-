@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,6 +32,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,17 +55,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.AutoTradeSessionState
+import com.example.domain.model.PendingDemoTrade
+import com.example.domain.model.SignalDirection
 import com.example.domain.model.UserSettings
+import com.example.domain.trading.AutoTradeDecision
+import com.example.service.AutoTradeSettingsDialog
 import com.example.service.ChartLaserScanningOverlay
+import com.example.service.FloatingAutoTradeStatusCard
 import com.example.service.FloatingSignalResultCard
+import com.example.service.SilentBackgroundMonitoringCard
 import com.example.ui.components.DemoChartBitmapGenerator
 import com.example.ui.components.DemoScenario
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PureBlack
+import com.example.ui.theme.SignalBuyGreen
 import com.example.ui.theme.SignalSellRed
+import com.example.ui.theme.SignalWaitAmber
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodel.DemoScanUiState
@@ -73,14 +83,28 @@ import kotlinx.coroutines.delay
 @Composable
 fun DemoChartLabScreen(
     settings: UserSettings,
+    sessionState: AutoTradeSessionState,
+    pendingDemoTrade: PendingDemoTrade?,
+    manualConfirmPrompt: AutoTradeDecision.ManualConfirmationRequired?,
+    statusNote: String?,
     scanState: DemoScanUiState,
     onRunScan: (android.graphics.Bitmap) -> Unit,
     onResetScan: () -> Unit,
-    onManualCorrection: (asset: String?, timeframe: ChartTimeframe?, expiry: String?) -> Unit = { _, _, _ -> },
+    onUpdateTradeAmount: (Double) -> Unit,
+    onUpdateLossLimit: (Double) -> Unit,
+    onToggleAutoTrade: (Boolean) -> Unit,
+    onConfirmRealMoney: (Boolean) -> Unit,
+    onUpdateMinSignalStrength: (Int) -> Unit,
+    onStartNewAutoTradeSession: () -> Unit,
+    onStopAutoTrade: () -> Unit,
+    onSettleDemoTrade: (Double) -> Unit,
+    onConfirmManualRealTrade: (AutoTradeDecision.ManualConfirmationRequired) -> Unit,
+    onDismissManualRealTrade: () -> Unit,
     onOpenSignalDetail: (Long) -> Unit,
     onBack: () -> Unit
 ) {
     var selectedScenario by remember { mutableStateOf(DemoScenario.USD_JPY_BULLISH) }
+    var showAutoTradeModal by remember { mutableStateOf(false) }
     var countdown by remember(selectedScenario) {
         mutableIntStateOf(selectedScenario.embeddedTimeframe.seconds.coerceAtMost(59))
     }
@@ -116,6 +140,14 @@ fun DemoChartLabScreen(
         }
     }
 
+    val currentDiagnosticResult = (scanState as? DemoScanUiState.Success)?.result
+    val enrichedSession = sessionState.copy(
+        currentAsset = currentDiagnosticResult?.assetName ?: selectedScenario.embeddedAsset,
+        currentTimeframe = currentDiagnosticResult?.timeframe?.code ?: selectedScenario.embeddedTimeframe.code,
+        currentExpiry = currentDiagnosticResult?.detectedExpiryLabel ?: selectedScenario.embeddedExpiry ?: "00:01:00",
+        nextSignalStatus = statusNote ?: sessionState.nextSignalStatus
+    )
+
     Scaffold(
         containerColor = PureBlack,
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -125,6 +157,20 @@ fun DemoChartLabScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("demo_lab_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (currentDiagnosticResult != null && currentDiagnosticResult.id > 0L) {
+                        IconButton(
+                            onClick = { onOpenSignalDetail(currentDiagnosticResult.id) },
+                            modifier = Modifier.testTag("demo_lab_view_details_icon")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Insights,
+                                contentDescription = "View technical details",
+                                tint = TextSecondary
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -147,13 +193,6 @@ fun DemoChartLabScreen(
                 modifier = Modifier.widthIn(max = 600.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Switch simulated market feeds below. Asset pair, timeframe & expiry are detected automatically from the chart pixels—zero manual inputs.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-
-                // Feed selector (no manual asset/timeframe inputs)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -177,7 +216,6 @@ fun DemoChartLabScreen(
                     }
                 }
 
-                // Chart Canvas + Real Visible Colorful Laser Overlay while scanning!
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = GlassSurface,
@@ -186,7 +224,7 @@ fun DemoChartLabScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(250.dp)
+                            .height(230.dp)
                             .clip(RoundedCornerShape(18.dp))
                     ) {
                         Image(
@@ -217,62 +255,161 @@ fun DemoChartLabScreen(
                     onRunScan(copy)
                 }
 
-                Button(
-                    onClick = { triggerDemoScan() },
-                    enabled = !isScanning,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("demo_lab_scan_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NeonCyan,
-                        contentColor = PureBlack
-                    ),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (isScanning) "LASER SCANNING IN PROGRESS..." else "SCAN CHART AUTOMATICALLY",
-                        fontWeight = FontWeight.Bold
-                    )
+                if (scanState is DemoScanUiState.Idle) {
+                    Button(
+                        onClick = { triggerDemoScan() },
+                        enabled = !isScanning,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("demo_lab_scan_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonCyan,
+                            contentColor = PureBlack
+                        ),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("SCAN CHART", fontWeight = FontWeight.Bold)
+                    }
                 }
 
-                when (scanState) {
-                    is DemoScanUiState.Idle -> Unit
-                    is DemoScanUiState.Scanning -> {
+                if (showAutoTradeModal) {
+                    AutoTradeSettingsDialog(
+                        settings = settings,
+                        sessionState = enrichedSession,
+                        onUpdateTradeAmount = onUpdateTradeAmount,
+                        onUpdateLossLimit = onUpdateLossLimit,
+                        onToggleAutoTrade = onToggleAutoTrade,
+                        onConfirmRealMoney = onConfirmRealMoney,
+                        onUpdateMinSignalStrength = onUpdateMinSignalStrength,
+                        onStartNewSession = onStartNewAutoTradeSession,
+                        onEmergencyStop = onStopAutoTrade,
+                        onDismiss = { showAutoTradeModal = false }
+                    )
+                } else {
+                    if (settings.autoTradeEnabled || sessionState.sessionLossLimitReached || pendingDemoTrade != null) {
+                        FloatingAutoTradeStatusCard(
+                            settings = settings,
+                            sessionState = enrichedSession,
+                            pendingDemoTrade = pendingDemoTrade,
+                            onStartNewSession = onStartNewAutoTradeSession,
+                            onStopAutoTrade = onStopAutoTrade
+                        )
+                    }
+
+                    if (pendingDemoTrade != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val winPrice = if (pendingDemoTrade.direction == SignalDirection.BUY_UP) {
+                                        pendingDemoTrade.entryPrice + 0.05
+                                    } else {
+                                        pendingDemoTrade.entryPrice - 0.05
+                                    }
+                                    onSettleDemoTrade(winPrice)
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                border = BorderStroke(1.dp, SignalBuyGreen),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalBuyGreen),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("SETTLE DEMO WIN", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val lossPrice = if (pendingDemoTrade.direction == SignalDirection.BUY_UP) {
+                                        pendingDemoTrade.entryPrice - 0.05
+                                    } else {
+                                        pendingDemoTrade.entryPrice + 0.05
+                                    }
+                                    onSettleDemoTrade(lossPrice)
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                border = BorderStroke(1.dp, SignalSellRed),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalSellRed),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("SETTLE DEMO LOSS", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (manualConfirmPrompt != null) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = GlassSurface,
-                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.4f))
+                            color = SignalWaitAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SignalWaitAmber)
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(scanState.progress.stage.label, color = NeonCyan, style = MaterialTheme.typography.labelLarge)
-                                Text(scanState.progress.detail, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("MANUAL REAL TRADE CONFIRMATION", color = SignalWaitAmber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(manualConfirmPrompt.reason, color = TextPrimary, fontSize = 11.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onConfirmManualRealTrade(manualConfirmPrompt) },
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = SignalWaitAmber, contentColor = PureBlack)
+                                    ) { Text("LOG CONFIRMED", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    OutlinedButton(
+                                        onClick = onDismissManualRealTrade,
+                                        modifier = Modifier.weight(1f).height(48.dp)
+                                    ) { Text("DISMISS", fontSize = 11.sp) }
+                                }
                             }
                         }
                     }
-                    is DemoScanUiState.Error -> {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = SignalSellRed.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.5f))
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text("ANALYSIS ERROR", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
-                                Spacer(Modifier.height(4.dp))
-                                Text(scanState.message, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+
+                    when (scanState) {
+                        is DemoScanUiState.Idle -> Unit
+                        is DemoScanUiState.Scanning -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = GlassSurface,
+                                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.4f))
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(scanState.progress.stage.label, color = NeonCyan, style = MaterialTheme.typography.labelLarge)
+                                }
                             }
                         }
-                    }
-                    is DemoScanUiState.Success -> {
-                        FloatingSignalResultCard(
-                            result = scanState.result,
-                            onOk = { onResetScan() },
-                            onViewDetails = { onOpenSignalDetail(scanState.result.id) },
-                            onScanAgain = { triggerDemoScan() },
-                            onManualCorrection = onManualCorrection
-                        )
+                        is DemoScanUiState.Error -> {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = SignalSellRed.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.5f))
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text("ANALYSIS ERROR", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(scanState.message, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                }
+                            }
+                        }
+                        is DemoScanUiState.Success -> {
+                            val dir = scanState.result.direction
+                            if (dir == SignalDirection.BUY_UP || dir == SignalDirection.SELL_DOWN) {
+                                FloatingSignalResultCard(
+                                    result = scanState.result,
+                                    onTryAgain = { triggerDemoScan() },
+                                    onOpenAutoTrade = { showAutoTradeModal = true }
+                                )
+                            } else {
+                                SilentBackgroundMonitoringCard(
+                                    isPaused = false,
+                                    isMonitoring = true,
+                                    statusText = statusNote ?: "Monitoring silently until a clean UP / DOWN setup appears.",
+                                    onTryAgain = { triggerDemoScan() },
+                                    onOpenAutoTrade = { showAutoTradeModal = true }
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -44,13 +44,16 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.domain.analysis.ChartOcrAnalyzer
 import com.example.domain.analysis.TradingSignalEngine
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.ExecutionLogItem
 import com.example.domain.model.ScanStage
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
 import com.example.domain.trading.AutoTradeDecision
 import com.example.domain.trading.AutoTradeGuard
+import com.example.domain.trading.DemoTradeManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +74,7 @@ class TradingVisionService : Service() {
         private const val SIGNAL_CHANNEL_ID = "trading_vision_signal_alerts"
         private const val NOTIFICATION_ID = 4091
         private const val SIGNAL_NOTIFICATION_ID = 4092
+        private const val SILENT_RESCAN_INTERVAL_MS = 3_600L
 
         const val ACTION_START = "com.example.action.START_FLOATING_VISION"
         const val ACTION_STOP = "com.example.action.STOP_FLOATING_VISION"
@@ -107,8 +111,9 @@ class TradingVisionService : Service() {
     private var screenDensity = 320
 
     private var activeScanJob: Job? = null
-    private var countdownJob: Job? = null
+    private var monitorLoopJob: Job? = null
     private var lastCountdownVerifyTimestamp = 0L
+    private var lastSilentScanTimestamp = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -198,7 +203,7 @@ class TradingVisionService : Service() {
         attachOrbOverlay()
         SessionCoordinator.setServiceRunning(true)
         SessionCoordinator.setError(null)
-        startCountdownMonitorLoop()
+        startBackgroundMonitorLoop()
 
         return START_NOT_STICKY
     }
@@ -229,7 +234,7 @@ class TradingVisionService : Service() {
 
     private fun cleanupOverlaysAndProjection() {
         activeScanJob?.cancel()
-        countdownJob?.cancel()
+        monitorLoopJob?.cancel()
         detachLaserOverlay()
         detachPanelOverlay()
         detachOrbOverlay()
@@ -418,17 +423,43 @@ class TradingVisionService : Service() {
                 val isScanning by SessionCoordinator.isScanning.collectAsState()
                 val isPaused by SessionCoordinator.isPaused.collectAsState()
                 val latestResult by SessionCoordinator.latestResult.collectAsState()
+                val latestDiagnosticResult by SessionCoordinator.latestDiagnosticResult.collectAsState()
+                val isBackgroundMonitoring by SessionCoordinator.isBackgroundMonitoring.collectAsState()
+                val monitoringMessage by SessionCoordinator.monitoringStatusMessage.collectAsState()
+                val pendingDemoTrade by SessionCoordinator.pendingDemoTrade.collectAsState()
+                val manualConfirmPrompt by SessionCoordinator.manualConfirmPrompt.collectAsState()
+                val autoTradeStatusNote by SessionCoordinator.autoTradeStatusNote.collectAsState()
+                val currentAsset by SessionCoordinator.currentDetectedAsset.collectAsState()
+                val currentTimeframe by SessionCoordinator.currentDetectedTimeframe.collectAsState()
+                val currentExpiry by SessionCoordinator.currentDetectedExpiry.collectAsState()
                 val errorMessage by SessionCoordinator.errorMessage.collectAsState()
                 val settings by prefsRepository.userSettings.collectAsState(initial = UserSettings())
+                val rawSession by prefsRepository.autoTradeSession.collectAsState(initial = AutoTradeSessionState())
+                val enrichedSession = rawSession.copy(
+                    currentAsset = currentAsset,
+                    currentTimeframe = currentTimeframe,
+                    currentExpiry = currentExpiry,
+                    nextSignalStatus = autoTradeStatusNote ?: monitoringMessage ?: "Monitoring chart..."
+                )
 
                 FloatingAnalysisPanel(
                     progress = progress,
                     isScanning = isScanning,
                     isPaused = isPaused,
                     latestResult = latestResult,
+                    latestDiagnosticResult = latestDiagnosticResult,
+                    isBackgroundMonitoring = isBackgroundMonitoring,
+                    monitoringMessage = monitoringMessage,
+                    pendingDemoTrade = pendingDemoTrade,
+                    manualConfirmPrompt = manualConfirmPrompt,
                     errorMessage = errorMessage,
                     settings = settings,
-                    onScanNow = { triggerChartScan() },
+                    sessionState = enrichedSession,
+                    onTryAgain = {
+                        SessionCoordinator.setLatestResult(null)
+                        SessionCoordinator.setBackgroundMonitoring(false, null)
+                        triggerChartScan(silentBackground = false)
+                    },
                     onCancelScan = { cancelActiveScan() },
                     onTogglePause = {
                         SessionCoordinator.setPaused(!SessionCoordinator.isPaused.value)
@@ -444,12 +475,68 @@ class TradingVisionService : Service() {
                         }
                         startActivity(openAppIntent)
                     },
-                    onDismissResultOk = {
-                        updatePanelFocusability(false)
-                        minimizePanel()
+                    onUpdateTradeAmount = { amount ->
+                        serviceScope.launch { prefsRepository.setMaxTradeAmount(amount) }
                     },
-                    onManualCorrection = { asset, tf, expiry ->
-                        applyManualCorrection(asset, tf, expiry)
+                    onUpdateLossLimit = { limit ->
+                        serviceScope.launch { prefsRepository.setDailyLossLimit(limit) }
+                    },
+                    onToggleAutoTrade = { enabled ->
+                        serviceScope.launch {
+                            prefsRepository.setAutoTradeEnabled(enabled)
+                            if (!enabled) {
+                                SessionCoordinator.setManualConfirmPrompt(null)
+                                SessionCoordinator.setAutoTradeStatusNote("Auto Trade turned OFF")
+                            } else {
+                                SessionCoordinator.setAutoTradeStatusNote("Auto Trade active — monitoring setups")
+                            }
+                        }
+                    },
+                    onConfirmRealMoney = { confirmed ->
+                        serviceScope.launch { prefsRepository.setRealMoneyConfirmed(confirmed) }
+                    },
+                    onUpdateMinSignalStrength = { score ->
+                        serviceScope.launch { prefsRepository.setMinAutoTradeSignalStrength(score) }
+                    },
+                    onStartNewAutoTradeSession = {
+                        serviceScope.launch {
+                            prefsRepository.startNewAutoTradeSession()
+                            SessionCoordinator.setAutoTradeStatusNote("New session started ($0.00 P/L)")
+                        }
+                    },
+                    onEmergencyStopAutoTrade = {
+                        serviceScope.launch {
+                            prefsRepository.setAutoTradeEnabled(false)
+                            SessionCoordinator.setPendingDemoTrade(null)
+                            SessionCoordinator.setManualConfirmPrompt(null)
+                            SessionCoordinator.setAutoTradeStatusNote("STOPPED by user")
+                            signalRepository.logExecutionAttempt(
+                                ExecutionLogItem(
+                                    timestampMillis = System.currentTimeMillis(),
+                                    assetName = currentAsset,
+                                    expiryLabel = currentExpiry,
+                                    signalDirection = "STOP",
+                                    amountUsd = 0.0,
+                                    status = "EMERGENCY_STOP",
+                                    reason = "STOP AUTO TRADE triggered from floating overlay"
+                                )
+                            )
+                        }
+                    },
+                    onConfirmManualRealTrade = { prompt ->
+                        serviceScope.launch {
+                            signalRepository.logExecutionAttempt(
+                                prompt.logItem.copy(
+                                    status = "MANUAL_REAL_CONFIRMED",
+                                    reason = "User confirmed manual execution alert: ${prompt.mappedActionLabel} on ${prompt.logItem.assetName}"
+                                )
+                            )
+                            SessionCoordinator.setManualConfirmPrompt(null)
+                            SessionCoordinator.setAutoTradeStatusNote("Manual confirmation logged — place trade in broker app")
+                        }
+                    },
+                    onDismissManualRealTrade = {
+                        SessionCoordinator.setManualConfirmPrompt(null)
                     },
                     onSetPanelFocusable = { focusable ->
                         updatePanelFocusability(focusable)
@@ -486,24 +573,6 @@ class TradingVisionService : Service() {
         }
     }
 
-    private fun applyManualCorrection(
-        manualAsset: String?,
-        manualTimeframe: ChartTimeframe?,
-        manualExpiry: String?
-    ) {
-        val current = SessionCoordinator.latestResult.value ?: return
-        serviceScope.launch {
-            val updated = signalEngine.reEvaluateWithManualCorrection(
-                previous = current,
-                context = signalEngine.latestEvaluationContext,
-                manualAsset = manualAsset,
-                manualTimeframe = manualTimeframe,
-                manualExpiry = manualExpiry
-            )
-            SessionCoordinator.setLatestResult(updated)
-        }
-    }
-
     private fun detachPanelOverlay() {
         panelView?.let { runCatching { windowManager.removeView(it) } }
         panelLifecycleOwner?.onDestroy()
@@ -516,7 +585,7 @@ class TradingVisionService : Service() {
     private fun openPanelAndScan() {
         attachPanelOverlay()
         if (!SessionCoordinator.isPaused.value && !SessionCoordinator.isScanning.value) {
-            triggerChartScan()
+            triggerChartScan(silentBackground = false)
         }
     }
 
@@ -527,7 +596,7 @@ class TradingVisionService : Service() {
         SessionCoordinator.updateProgress(AnalysisProgress(ScanStage.IDLE, "Scan cancelled by user"))
     }
 
-    private fun triggerChartScan() {
+    private fun triggerChartScan(silentBackground: Boolean = false) {
         if (SessionCoordinator.isScanning.value || SessionCoordinator.isPaused.value) return
         if (mediaProjection == null || imageReader == null) {
             SessionCoordinator.setError("Screen capture session not active. Tap START AI in AI Trading Vision to re-authorize.")
@@ -535,31 +604,37 @@ class TradingVisionService : Service() {
         }
         activeScanJob?.cancel()
         activeScanJob = serviceScope.launch {
-            SessionCoordinator.setScanning(true)
+            SessionCoordinator.setScanning(!silentBackground)
             SessionCoordinator.setError(null)
-            SessionCoordinator.updateProgress(
-                AnalysisProgress(ScanStage.CAPTURING, "Capturing clean chart frame...")
-            )
+            if (!silentBackground) {
+                SessionCoordinator.updateProgress(
+                    AnalysisProgress(ScanStage.CAPTURING, "Capturing clean chart frame...")
+                )
+            }
             var capturedBitmap: Bitmap? = null
             try {
                 // Temporarily hide overlays to grab unobstructed trading chart pixels
                 panelView?.visibility = View.INVISIBLE
                 orbView?.visibility = View.INVISIBLE
                 laserView?.visibility = View.INVISIBLE
-                delay(140)
+                delay(if (silentBackground) 90L else 140L)
                 capturedBitmap = captureLatestScreenBitmapWithRetry()
                 val captureTime = System.currentTimeMillis()
+                lastSilentScanTimestamp = captureTime
 
-                // Show orb, compact HUD panel, AND full-chart colorful neon laser animation immediately
                 orbView?.visibility = View.VISIBLE
-                panelView?.visibility = View.VISIBLE
+                if (SessionCoordinator.isPanelOpen.value) {
+                    panelView?.visibility = View.VISIBLE
+                }
                 val settings = prefsRepository.userSettings.first()
-                if (settings.scanningAnimationEnabled) {
+                if (!silentBackground && settings.scanningAnimationEnabled) {
                     attachLaserOverlay()
                 }
 
                 if (capturedBitmap == null) {
-                    SessionCoordinator.setError("No screen frame ready yet. Open your chart in Chrome/broker app and tap RETRY SCAN.")
+                    if (!silentBackground) {
+                        SessionCoordinator.setError("No screen frame ready yet. Open your chart in Chrome/broker app and tap RETRY SCAN.")
+                    }
                     return@launch
                 }
 
@@ -570,23 +645,27 @@ class TradingVisionService : Service() {
                     secondaryVerificationEnabled = settings.secondaryVerificationEnabled,
                     isDemoMode = settings.isDemoMode,
                     onProgress = { progress ->
-                        SessionCoordinator.updateProgress(progress)
+                        if (!silentBackground) {
+                            SessionCoordinator.updateProgress(progress)
+                        }
                     }
                 )
-                SessionCoordinator.setLatestResult(result)
 
-                // Evaluate Auto Trade safety gate & log attempt (never executes without verified authorized broker API)
-                if (settings.autoTradeEnabled) {
-                    val decision = AutoTradeGuard.evaluateExecution(
-                        signal = result,
-                        settings = settings,
-                        todayLossUsd = 0.0,
-                        lastOrderTimestampMillis = null,
-                        lastOrderAsset = null
-                    )
-                    when (decision) {
-                        is AutoTradeDecision.Blocked -> signalRepository.logExecutionAttempt(decision.logItem)
-                        is AutoTradeDecision.ReadyForAuthorizedBroker -> signalRepository.logExecutionAttempt(decision.logItem)
+                // Always store full diagnostic snapshot silently for hidden VIEW DETAILS
+                SessionCoordinator.setLatestDiagnosticResult(result)
+
+                // Clean main result panel displays ONLY valid directional UP / DOWN signals
+                if (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN) {
+                    SessionCoordinator.setLatestResult(result)
+                    evaluateAndHandleAutoTrade(result, settings)
+                } else {
+                    // Never fabricate signals and do not pop a large WAIT card; continue silent monitoring
+                    if (!silentBackground || SessionCoordinator.latestResult.value == null) {
+                        SessionCoordinator.setLatestResult(null)
+                        SessionCoordinator.setBackgroundMonitoring(
+                            monitoring = true,
+                            message = "Monitoring chart silently for clean UP / DOWN setup..."
+                        )
                     }
                 }
 
@@ -595,14 +674,18 @@ class TradingVisionService : Service() {
                 ) {
                     playSignalCompletionChime()
                 }
-                if (settings.signalNotificationsEnabled) {
+                if (settings.signalNotificationsEnabled &&
+                    result.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN)
+                ) {
                     postSignalNotification(result)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Live chart scan failed", e)
-                SessionCoordinator.setError(e.localizedMessage ?: "Chart analysis failed. Check connectivity.")
+                if (!silentBackground) {
+                    SessionCoordinator.setError(e.localizedMessage ?: "Chart analysis failed. Check connectivity.")
+                }
             } finally {
                 detachLaserOverlay()
                 orbView?.visibility = View.VISIBLE
@@ -617,13 +700,127 @@ class TradingVisionService : Service() {
         }
     }
 
-    private fun startCountdownMonitorLoop() {
-        countdownJob?.cancel()
-        countdownJob = serviceScope.launch {
+    private suspend fun evaluateAndHandleAutoTrade(
+        result: TradingSignalResult,
+        settings: UserSettings
+    ) {
+        if (!settings.autoTradeEnabled) return
+        val session = prefsRepository.autoTradeSession.first()
+        val decision = AutoTradeGuard.evaluateExecution(
+            signal = result,
+            settings = settings,
+            todayLossUsd = session.cumulativeNetLossUsd,
+            lastOrderTimestampMillis = session.lastOrderTimestampMillis,
+            lastOrderAsset = session.lastOrderAsset,
+            nowMillis = System.currentTimeMillis(),
+            sessionState = session
+        )
+        when (decision) {
+            is AutoTradeDecision.Blocked -> {
+                signalRepository.logExecutionAttempt(decision.logItem)
+                SessionCoordinator.setAutoTradeStatusNote(decision.reason)
+                if (decision.triggersSessionLossLock) {
+                    prefsRepository.setAutoTradeEnabled(false)
+                    SessionCoordinator.setAutoTradeStatusNote("SESSION LOSS LIMIT REACHED")
+                }
+            }
+            is AutoTradeDecision.ManualConfirmationRequired -> {
+                signalRepository.logExecutionAttempt(decision.logItem)
+                SessionCoordinator.setManualConfirmPrompt(decision)
+                SessionCoordinator.setAutoTradeStatusNote("Manual confirmation required for Real Money order")
+            }
+            is AutoTradeDecision.ReadyForDemoExecution -> {
+                if (SessionCoordinator.pendingDemoTrade.value != null) {
+                    SessionCoordinator.setAutoTradeStatusNote("Demo trade already open — awaiting expiry")
+                    return
+                }
+                val now = System.currentTimeMillis()
+                val trade = DemoTradeManager.createPendingDemoTrade(
+                    signal = result,
+                    amountUsd = decision.logItem.amountUsd,
+                    openedAtMillis = now
+                )
+                prefsRepository.recordTradeOpened(result.assetName, now)
+                signalRepository.logExecutionAttempt(decision.logItem)
+                SessionCoordinator.setPendingDemoTrade(trade)
+                SessionCoordinator.setAutoTradeStatusNote(
+                    "DEMO ${result.direction.actionTitle} $${String.format("%.2f", trade.amountUsd)} opened (${trade.expiryLabel})"
+                )
+            }
+            is AutoTradeDecision.ReadyForAuthorizedBroker -> {
+                prefsRepository.recordTradeOpened(result.assetName, System.currentTimeMillis())
+                signalRepository.logExecutionAttempt(decision.logItem)
+                SessionCoordinator.setAutoTradeStatusNote("Authorized broker order dispatched")
+            }
+        }
+    }
+
+    private fun startBackgroundMonitorLoop() {
+        monitorLoopJob?.cancel()
+        monitorLoopJob = serviceScope.launch {
             while (isActive) {
                 delay(2200L)
                 if (SessionCoordinator.isPaused.value || SessionCoordinator.isScanning.value) continue
                 val settings = prefsRepository.userSettings.first()
+                val now = System.currentTimeMillis()
+
+                // 1. Settle any active Demo Trade whose expiry has elapsed using live OCR screen price
+                val pending = SessionCoordinator.pendingDemoTrade.value
+                if (pending != null && now >= pending.settleAtMillis) {
+                    val settleFrame = captureLatestScreenBitmap()
+                    var exitPrice: Double? = null
+                    if (settleFrame != null) {
+                        try {
+                            val ocr = ocrMonitor.extractLabels(settleFrame)
+                            exitPrice = ocr.visiblePrices.lastOrNull()
+                        } catch (_: Exception) {
+                        } finally {
+                            if (!settleFrame.isRecycled) settleFrame.recycle()
+                        }
+                    }
+                    val resolvedExit = exitPrice ?: pending.entryPrice
+                    val settlement = DemoTradeManager.settleDemoTrade(pending, resolvedExit)
+                    if (pending.id > 0L) {
+                        signalRepository.evaluateAgainstMarketPrice(pending.id, resolvedExit)
+                    }
+                    val updatedSession = prefsRepository.recordTradeSettled(
+                        pnlDeltaUsd = settlement.pnlDeltaUsd,
+                        isWin = settlement.isWin,
+                        isLoss = settlement.isLoss,
+                        settledAtMillis = now,
+                        sessionLossLimitUsd = settings.dailyLossLimitUsd
+                    )
+                    signalRepository.logExecutionAttempt(
+                        ExecutionLogItem(
+                            timestampMillis = now,
+                            assetName = pending.assetName,
+                            expiryLabel = pending.expiryLabel,
+                            signalDirection = "${pending.direction.actionTitle} (DEMO)",
+                            amountUsd = pending.amountUsd,
+                            status = "DEMO_${settlement.outcome}",
+                            reason = "Demo trade settled ${settlement.outcome} (${String.format("%+.2f", settlement.pnlDeltaUsd)} USD)"
+                        )
+                    )
+                    SessionCoordinator.setPendingDemoTrade(null)
+                    if (updatedSession.sessionLossLimitReached) {
+                        SessionCoordinator.setAutoTradeStatusNote("SESSION LOSS LIMIT REACHED")
+                    } else {
+                        SessionCoordinator.setAutoTradeStatusNote(
+                            "Demo ${settlement.outcome} (${String.format("%+.2f", settlement.pnlDeltaUsd)}) • P/L ${String.format("%+.2f", updatedSession.cumulativeSessionPnlUsd)}"
+                        )
+                    }
+                    continue
+                }
+
+                // 2. Countdown 2s monitor + Silent Background Monitoring loop
+                val shouldSilentRescan = (settings.autoTradeEnabled || SessionCoordinator.isBackgroundMonitoring.value) &&
+                    (now - lastSilentScanTimestamp) >= SILENT_RESCAN_INTERVAL_MS
+
+                if (shouldSilentRescan) {
+                    triggerChartScan(silentBackground = true)
+                    continue
+                }
+
                 if (!settings.autoFinalVerifyAtTwoSeconds) continue
 
                 val frame = captureLatestScreenBitmap() ?: continue
@@ -631,7 +828,6 @@ class TradingVisionService : Service() {
                     val ocr = ocrMonitor.extractLabels(frame)
                     val countdown = ocr.countdown
                     SessionCoordinator.setCountdownMonitorLabel(countdown.rawLabel)
-                    val now = System.currentTimeMillis()
                     if (countdown.isFinalTwoSecondsWindow && (now - lastCountdownVerifyTimestamp) > 8_000L) {
                         lastCountdownVerifyTimestamp = now
                         openPanelAndScan()

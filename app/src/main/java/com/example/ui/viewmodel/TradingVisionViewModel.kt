@@ -18,14 +18,18 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.domain.analysis.TradingSignalEngine
 import com.example.domain.model.AiModelProfile
 import com.example.domain.model.AnalysisProgress
+import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.ExecutionLogItem
 import com.example.domain.model.LaserBeamIntensity
+import com.example.domain.model.PendingDemoTrade
 import com.example.domain.model.ScanStage
+import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
 import com.example.domain.trading.AutoTradeDecision
 import com.example.domain.trading.AutoTradeGuard
+import com.example.domain.trading.DemoTradeManager
 import com.example.service.SessionCoordinator
 import com.example.service.TradingVisionService
 import kotlinx.coroutines.CancellationException
@@ -68,6 +72,12 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
         initialValue = UserSettings()
     )
 
+    val autoTradeSession: StateFlow<AutoTradeSessionState> = prefsRepo.autoTradeSession.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AutoTradeSessionState()
+    )
+
     val signalHistory: StateFlow<List<TradingSignalResult>> = signalRepo.allSignals.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -93,6 +103,15 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     private val _demoScanState = MutableStateFlow<DemoScanUiState>(DemoScanUiState.Idle)
     val demoScanState: StateFlow<DemoScanUiState> = _demoScanState.asStateFlow()
+
+    private val _inAppPendingDemoTrade = MutableStateFlow<PendingDemoTrade?>(null)
+    val inAppPendingDemoTrade: StateFlow<PendingDemoTrade?> = _inAppPendingDemoTrade.asStateFlow()
+
+    private val _inAppManualConfirm = MutableStateFlow<AutoTradeDecision.ManualConfirmationRequired?>(null)
+    val inAppManualConfirm: StateFlow<AutoTradeDecision.ManualConfirmationRequired?> = _inAppManualConfirm.asStateFlow()
+
+    private val _inAppStatusNote = MutableStateFlow<String?>(null)
+    val inAppStatusNote: StateFlow<String?> = _inAppStatusNote.asStateFlow()
 
     init {
         refreshPermissions(application)
@@ -137,6 +156,11 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
     fun emergencyStopAll(context: Context) {
         viewModelScope.launch {
             prefsRepo.setAutoTradeEnabled(false)
+            _inAppPendingDemoTrade.value = null
+            _inAppManualConfirm.value = null
+            _inAppStatusNote.value = "EMERGENCY STOP activated"
+            SessionCoordinator.setPendingDemoTrade(null)
+            SessionCoordinator.setManualConfirmPrompt(null)
             signalRepo.logExecutionAttempt(
                 ExecutionLogItem(
                     timestampMillis = System.currentTimeMillis(),
@@ -149,6 +173,26 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                 )
             )
             stopFloatingVisionService(context)
+        }
+    }
+
+    fun stopAutoTradeSessionOnly() {
+        viewModelScope.launch {
+            prefsRepo.setAutoTradeEnabled(false)
+            _inAppPendingDemoTrade.value = null
+            _inAppManualConfirm.value = null
+            _inAppStatusNote.value = "Auto Trade stopped by user"
+            signalRepo.logExecutionAttempt(
+                ExecutionLogItem(
+                    timestampMillis = System.currentTimeMillis(),
+                    assetName = "ALL",
+                    expiryLabel = "N/A",
+                    signalDirection = "STOP",
+                    amountUsd = 0.0,
+                    status = "EMERGENCY_STOP",
+                    reason = "STOP AUTO TRADE pressed by user"
+                )
+            )
         }
     }
 
@@ -170,18 +214,56 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                         _demoScanState.value = DemoScanUiState.Scanning(progress)
                     }
                 )
-                if (settings.autoTradeEnabled) {
+                SessionCoordinator.setLatestDiagnosticResult(result)
+
+                if (settings.autoTradeEnabled &&
+                    (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN)
+                ) {
+                    val session = prefsRepo.autoTradeSession.first()
                     val decision = AutoTradeGuard.evaluateExecution(
                         signal = result,
                         settings = settings,
-                        todayLossUsd = 0.0,
-                        lastOrderTimestampMillis = null,
-                        lastOrderAsset = null
+                        todayLossUsd = session.cumulativeNetLossUsd,
+                        lastOrderTimestampMillis = session.lastOrderTimestampMillis,
+                        lastOrderAsset = session.lastOrderAsset,
+                        nowMillis = System.currentTimeMillis(),
+                        sessionState = session
                     )
                     when (decision) {
-                        is AutoTradeDecision.Blocked -> signalRepo.logExecutionAttempt(decision.logItem)
-                        is AutoTradeDecision.ReadyForAuthorizedBroker -> signalRepo.logExecutionAttempt(decision.logItem)
+                        is AutoTradeDecision.Blocked -> {
+                            signalRepo.logExecutionAttempt(decision.logItem)
+                            _inAppStatusNote.value = decision.reason
+                            if (decision.triggersSessionLossLock) {
+                                prefsRepo.setAutoTradeEnabled(false)
+                            }
+                        }
+                        is AutoTradeDecision.ManualConfirmationRequired -> {
+                            signalRepo.logExecutionAttempt(decision.logItem)
+                            _inAppManualConfirm.value = decision
+                            _inAppStatusNote.value = "Manual confirmation required"
+                        }
+                        is AutoTradeDecision.ReadyForDemoExecution -> {
+                            if (_inAppPendingDemoTrade.value == null) {
+                                val now = System.currentTimeMillis()
+                                val trade = DemoTradeManager.createPendingDemoTrade(
+                                    signal = result,
+                                    amountUsd = decision.logItem.amountUsd,
+                                    openedAtMillis = now
+                                )
+                                prefsRepo.recordTradeOpened(result.assetName, now)
+                                signalRepo.logExecutionAttempt(decision.logItem)
+                                _inAppPendingDemoTrade.value = trade
+                                _inAppStatusNote.value = "Demo ${result.direction.actionTitle} $${String.format("%.2f", trade.amountUsd)} opened"
+                            }
+                        }
+                        is AutoTradeDecision.ReadyForAuthorizedBroker -> {
+                            prefsRepo.recordTradeOpened(result.assetName, System.currentTimeMillis())
+                            signalRepo.logExecutionAttempt(decision.logItem)
+                            _inAppStatusNote.value = "Authorized broker order dispatched"
+                        }
                     }
+                } else if (result.direction == SignalDirection.WAIT || result.direction == SignalDirection.NO_TRADE) {
+                    _inAppStatusNote.value = "Monitoring chart silently for clean UP / DOWN setup..."
                 }
                 _demoScanState.value = DemoScanUiState.Success(result)
             } catch (e: CancellationException) {
@@ -195,6 +277,59 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
         }
+    }
+
+    fun settleInAppDemoTrade(exitPrice: Double) {
+        val trade = _inAppPendingDemoTrade.value ?: return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val settings = prefsRepo.userSettings.first()
+            val settlement = DemoTradeManager.settleDemoTrade(trade, exitPrice)
+            if (trade.id > 0L) {
+                signalRepo.evaluateAgainstMarketPrice(trade.id, exitPrice)
+            }
+            val updated = prefsRepo.recordTradeSettled(
+                pnlDeltaUsd = settlement.pnlDeltaUsd,
+                isWin = settlement.isWin,
+                isLoss = settlement.isLoss,
+                settledAtMillis = now,
+                sessionLossLimitUsd = settings.dailyLossLimitUsd
+            )
+            signalRepo.logExecutionAttempt(
+                ExecutionLogItem(
+                    timestampMillis = now,
+                    assetName = trade.assetName,
+                    expiryLabel = trade.expiryLabel,
+                    signalDirection = "${trade.direction.actionTitle} (DEMO)",
+                    amountUsd = trade.amountUsd,
+                    status = "DEMO_${settlement.outcome}",
+                    reason = "Demo trade settled ${settlement.outcome} (${String.format("%+.2f", settlement.pnlDeltaUsd)} USD)"
+                )
+            )
+            _inAppPendingDemoTrade.value = null
+            _inAppStatusNote.value = if (updated.sessionLossLimitReached) {
+                "SESSION LOSS LIMIT REACHED"
+            } else {
+                "Demo ${settlement.outcome} (${String.format("%+.2f", settlement.pnlDeltaUsd)})"
+            }
+        }
+    }
+
+    fun confirmInAppManualRealTrade(prompt: AutoTradeDecision.ManualConfirmationRequired) {
+        viewModelScope.launch {
+            signalRepo.logExecutionAttempt(
+                prompt.logItem.copy(
+                    status = "MANUAL_REAL_CONFIRMED",
+                    reason = "User logged manual confirmation for ${prompt.mappedActionLabel} on ${prompt.logItem.assetName}"
+                )
+            )
+            _inAppManualConfirm.value = null
+            _inAppStatusNote.value = "Manual trade confirmation logged"
+        }
+    }
+
+    fun dismissInAppManualRealTrade() {
+        _inAppManualConfirm.value = null
     }
 
     fun resetDemoScanState() {
@@ -231,6 +366,10 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch { prefsRepo.setDemoMode(enabled) }
     }
 
+    fun setRealMoneyConfirmed(confirmed: Boolean) {
+        viewModelScope.launch { prefsRepo.setRealMoneyConfirmed(confirmed) }
+    }
+
     fun setAutoFinalVerify(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setAutoFinalVerify(enabled) }
     }
@@ -265,6 +404,18 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
 
     fun setDailyLossLimit(limit: Double) {
         viewModelScope.launch { prefsRepo.setDailyLossLimit(limit) }
+    }
+
+    fun setMinAutoTradeSignalStrength(score: Int) {
+        viewModelScope.launch { prefsRepo.setMinAutoTradeSignalStrength(score) }
+    }
+
+    fun startNewAutoTradeSession() {
+        viewModelScope.launch {
+            prefsRepo.startNewAutoTradeSession()
+            _inAppPendingDemoTrade.value = null
+            _inAppStatusNote.value = "New session ready ($0.00 P/L)"
+        }
     }
 
     fun markBacktestOutcome(signalId: Long, outcome: String) {

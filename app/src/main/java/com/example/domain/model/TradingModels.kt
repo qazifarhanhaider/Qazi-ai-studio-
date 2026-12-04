@@ -305,7 +305,8 @@ data class TradingSignalResult(
     val evaluatedExitPrice: Double? = null,
     val countdownAtScan: String? = null,
     val isDemoMode: Boolean = true,
-    val backtestOutcome: String = "PENDING"
+    val backtestOutcome: String = "PENDING",
+    val strengthCategory: String = "0–29 (No Signal)"
 )
 
 @Serializable
@@ -318,6 +319,7 @@ data class UserSettings(
     val primaryModel: AiModelProfile = AiModelProfile.GEMINI_4_HYDROGEN,
     val secondaryVerificationEnabled: Boolean = true,
     val isDemoMode: Boolean = true,
+    val realMoneyConfirmed: Boolean = false,
     val autoFinalVerifyAtTwoSeconds: Boolean = true,
     val signalNotificationsEnabled: Boolean = true,
     val signalSoundEnabled: Boolean = true,
@@ -325,9 +327,43 @@ data class UserSettings(
     val laserBeamIntensity: LaserBeamIntensity = LaserBeamIntensity.HIGH,
     val laserParticlesEnabled: Boolean = true,
     val autoTradeEnabled: Boolean = false,
-    val maxTradeAmountUsd: Double = 10.0,
-    val dailyLossLimitUsd: Double = 50.0,
+    val maxTradeAmountUsd: Double = 1.0,
+    val dailyLossLimitUsd: Double = 2.0,
+    val minAutoTradeSignalStrength: Int = 65,
+    val maxConsecutiveLosses: Int = 3,
+    val maxTradesPerSession: Int = 10,
+    val lossCooldownSeconds: Int = 90,
     val authorizedBrokerConnected: Boolean = false
+)
+
+data class AutoTradeSessionState(
+    val tradesExecuted: Int = 0,
+    val wins: Int = 0,
+    val losses: Int = 0,
+    val consecutiveLosses: Int = 0,
+    val cumulativeSessionPnlUsd: Double = 0.0,
+    val sessionLossLimitReached: Boolean = false,
+    val lastOrderTimestampMillis: Long? = null,
+    val lastOrderAsset: String? = null,
+    val lastLossTimestampMillis: Long? = null,
+    val currentAsset: String = "Scanning...",
+    val currentTimeframe: String = "--",
+    val currentExpiry: String = "--",
+    val nextSignalStatus: String = "Monitoring chart..."
+) {
+    val cumulativeNetLossUsd: Double
+        get() = (-cumulativeSessionPnlUsd).coerceAtLeast(0.0)
+}
+
+data class PendingDemoTrade(
+    val id: Long,
+    val assetName: String,
+    val direction: SignalDirection,
+    val amountUsd: Double,
+    val entryPrice: Double,
+    val expiryLabel: String,
+    val openedAtMillis: Long,
+    val settleAtMillis: Long
 )
 
 data class ExecutionLogItem(

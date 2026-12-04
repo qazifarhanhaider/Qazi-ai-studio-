@@ -718,7 +718,8 @@ object TechnicalAnalysisEngine {
         val candlestickPattern: String,
         val priceActionNote: String,
         val higherTimeframeConfirmation: String,
-        val rationale: String
+        val rationale: String,
+        val strengthCategory: String = "0–29 (No Signal)"
     )
 
     private fun computeRecentMacdHistogramSlope(closes: List<Double>): Double? {
@@ -783,7 +784,8 @@ object TechnicalAnalysisEngine {
                 candlestickPattern = detectedPattern.displayName,
                 priceActionNote = "Insufficient candle history (${candles.size} recognized candles)",
                 higherTimeframeConfirmation = "Unavailable",
-                rationale = "NO TRADE: Only ${candles.size} candlestick(s) were recognized inside the chart plot. At least 6 candles are required for structure and 15+ for RSI/ATR."
+                rationale = "NO TRADE: Only ${candles.size} candlestick(s) were recognized inside the chart plot. At least 6 candles are required for structure and 15+ for RSI/ATR.",
+                strengthCategory = "0–29 (No Signal)"
             )
         }
 
@@ -1304,11 +1306,45 @@ object TechnicalAnalysisEngine {
         val trendBearConfirmed = emaBear >= 11
         val paBullConfirmed = paBull >= 7 || candleBull >= 11 || srAnalysis.breakoutStatus.startsWith("Bullish")
         val paBearConfirmed = paBear >= 7 || candleBear >= 11 || srAnalysis.breakoutStatus.startsWith("Bearish")
+        val independentBullConfirmations = listOf(
+            trendBullConfirmed,
+            paBullConfirmed,
+            rsiBull >= 6,
+            macdBull >= 12,
+            srBull >= 8
+        ).count { it }
+        val independentBearConfirmations = listOf(
+            trendBearConfirmed,
+            paBearConfirmed,
+            rsiBear >= 6,
+            macdBear >= 12,
+            srBear >= 8
+        ).count { it }
 
-        val strongBullOk = effectiveBull >= 75 && scoreMargin >= 25 && trendBullConfirmed && paBullConfirmed && candles.size >= 18 && !srAnalysis.isBlockingUpside
-        val bullOk = effectiveBull >= 65 && scoreMargin >= 18 && (trendBullConfirmed || paBullConfirmed) && !srAnalysis.isBlockingUpside
-        val strongBearOk = effectiveBear >= 75 && scoreMargin >= 25 && trendBearConfirmed && paBearConfirmed && candles.size >= 18 && !srAnalysis.isBlockingDownside
-        val bearOk = effectiveBear >= 65 && scoreMargin >= 18 && (trendBearConfirmed || paBearConfirmed) && !srAnalysis.isBlockingDownside
+        // Section 5 Calibrated Signal Threshold System (Heuristic strength bands; NOT probability):
+        // 0-29: No signal | 30-39: Weak (monitor) | 40-49: Valid developing (display only, never auto-trade)
+        // 50-59: Confirmed directional | 60-69: Strong directional | 70-100: High-confluence Strong UP/DOWN
+        val strongBullOk = effectiveBull >= 70 && scoreMargin >= 22 && trendBullConfirmed && paBullConfirmed && candles.size >= 18 && !srAnalysis.isBlockingUpside
+        val strongerBullOk = effectiveBull in 60..69 && scoreMargin >= 18 && (trendBullConfirmed || paBullConfirmed) && independentBullConfirmations >= 2 && !srAnalysis.isBlockingUpside
+        val confirmedBullOk = effectiveBull in 50..59 && scoreMargin >= 18 && (trendBullConfirmed || paBullConfirmed) && independentBullConfirmations >= 2 && !srAnalysis.isBlockingUpside
+        val moderateBullOk = effectiveBull in 40..49 && scoreMargin >= 18 && trendBullConfirmed && paBullConfirmed && independentBullConfirmations >= 3 && !srAnalysis.isBlockingUpside
+
+        val strongBearOk = effectiveBear >= 70 && scoreMargin >= 22 && trendBearConfirmed && paBearConfirmed && candles.size >= 18 && !srAnalysis.isBlockingDownside
+        val strongerBearOk = effectiveBear in 60..69 && scoreMargin >= 18 && (trendBearConfirmed || paBearConfirmed) && independentBearConfirmations >= 2 && !srAnalysis.isBlockingDownside
+        val confirmedBearOk = effectiveBear in 50..59 && scoreMargin >= 18 && (trendBearConfirmed || paBearConfirmed) && independentBearConfirmations >= 2 && !srAnalysis.isBlockingDownside
+        val moderateBearOk = effectiveBear in 40..49 && scoreMargin >= 18 && trendBearConfirmed && paBearConfirmed && independentBearConfirmations >= 3 && !srAnalysis.isBlockingDownside
+
+        val bullOk = strongBullOk || strongerBullOk || confirmedBullOk || moderateBullOk
+        val bearOk = strongBearOk || strongerBearOk || confirmedBearOk || moderateBearOk
+
+        val strengthBand = when {
+            dominantScore >= 70 -> "70–100 (High Confluence)"
+            dominantScore in 60..69 -> "60–69 (Strong Setup)"
+            dominantScore in 50..59 -> "50–59 (Confirmed Setup)"
+            dominantScore in 40..49 -> "40–49 (Manual Only — No Auto Trade)"
+            dominantScore in 30..39 -> "30–39 (Weak — Background Monitor)"
+            else -> "0–29 (No Signal — Monitor)"
+        }
 
         val missingCriticalMetadata = !assetVerified && !timeframeVerified
         val bullFavoringMove = effectiveBull >= effectiveBear
@@ -1442,17 +1478,17 @@ object TechnicalAnalysisEngine {
             bullOk -> {
                 direction = SignalDirection.BUY_UP
                 strengthLabel = "UP"
-                holdReason = "UP ($effectiveBull/100 after -${missingPenalty} missing-indicator penalty): ${bullReasons.take(2).joinToString(" + ")}."
+                holdReason = "UP ($effectiveBull/100 • $strengthBand): ${bullReasons.take(2).joinToString(" + ")}."
             }
             bearOk -> {
                 direction = SignalDirection.SELL_DOWN
                 strengthLabel = "DOWN"
-                holdReason = "DOWN ($effectiveBear/100 after -${missingPenalty} missing-indicator penalty): ${bearReasons.take(2).joinToString(" + ")}."
+                holdReason = "DOWN ($effectiveBear/100 • $strengthBand): ${bearReasons.take(2).joinToString(" + ")}."
             }
             else -> {
                 direction = SignalDirection.WAIT
                 strengthLabel = "WAIT"
-                holdReason = "Held at WAIT: Net score $dominantScore/100 (Bull $normBull vs Bear $normBear, -$missingPenalty missing penalty) is below entry threshold (65) or margin ($scoreMargin < 18)."
+                holdReason = "Monitoring in background ($strengthBand): Net score $dominantScore/100 (Bull $normBull vs Bear $normBear, -$missingPenalty penalty) awaiting clean threshold & confirmation."
             }
         }
 
@@ -1567,7 +1603,8 @@ object TechnicalAnalysisEngine {
             candlestickPattern = detectedPattern.displayName,
             priceActionNote = priceAction.status,
             higherTimeframeConfirmation = higherTfText,
-            rationale = rationale
+            rationale = rationale,
+            strengthCategory = strengthBand
         )
     }
 }

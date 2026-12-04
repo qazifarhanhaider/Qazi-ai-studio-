@@ -26,15 +26,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -49,8 +49,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,11 +79,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.AnalysisProgress
-import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.LaserBeamIntensity
+import com.example.domain.model.PendingDemoTrade
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
+import com.example.domain.trading.AutoTradeDecision
 import com.example.ui.theme.CyberViolet
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.GlassBorder
@@ -95,16 +95,14 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.SignalBuyGreen
-import com.example.ui.theme.SignalNeutralGray
 import com.example.ui.theme.SignalSellRed
 import com.example.ui.theme.SignalWaitAmber
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TradingVisionTheme
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -229,10 +227,6 @@ fun FloatingOrbLogo(
     }
 }
 
-/**
- * Full-chart transparent holographic laser scanner rendered directly above the active chart
- * without intercepting touches or modifying the underlying trading application.
- */
 @Composable
 fun ChartLaserScanningOverlay(
     progress: AnalysisProgress,
@@ -242,7 +236,6 @@ fun ChartLaserScanningOverlay(
 ) {
     TradingVisionTheme {
         val infinite = rememberInfiniteTransition(label = "chart_laser_overlay")
-        // Continuous top-to-bottom sweep across the chart area
         val primarySweep by infinite.animateFloat(
             initialValue = 0.04f,
             targetValue = 0.96f,
@@ -284,7 +277,6 @@ fun ChartLaserScanningOverlay(
                 val chartBottom = h * 0.91f
                 val chartH = (chartBottom - chartTop).coerceAtLeast(1f)
 
-                // 1. Transparent holographic scanning veil
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
@@ -299,7 +291,6 @@ fun ChartLaserScanningOverlay(
                     size = Size(w, chartH)
                 )
 
-                // 2. Glowing chart boundary edges
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         listOf(
@@ -314,7 +305,6 @@ fun ChartLaserScanningOverlay(
                     style = Stroke(width = 2.5.dp.toPx())
                 )
 
-                // 3. Animated diagonal holographic light reflections
                 val reflX = (reflectionPhase * w * 1.6f) - w * 0.3f
                 drawLine(
                     brush = Brush.linearGradient(
@@ -332,7 +322,6 @@ fun ChartLaserScanningOverlay(
                     strokeWidth = 56.dp.toPx()
                 )
 
-                // 4. Multiple thick horizontal neon laser beams (Blue, Cyan, Purple, Green) sweeping top -> bottom
                 val beams = listOf(
                     Triple(0f, ElectricBlue, 7.dp.toPx()),
                     Triple(0.055f, NeonCyan, 9.dp.toPx()),
@@ -344,7 +333,6 @@ fun ChartLaserScanningOverlay(
                     val frac = (primarySweep + offsetFraction) % 1.0f
                     val y = chartTop + frac * chartH
 
-                    // Wide neon halo glow
                     drawRect(
                         brush = Brush.verticalGradient(
                             colors = listOf(
@@ -361,7 +349,6 @@ fun ChartLaserScanningOverlay(
                         size = Size((w - 16.dp.toPx()).coerceAtLeast(1f), 56.dp.toPx())
                     )
 
-                    // Thick bright horizontal laser beam
                     drawLine(
                         brush = Brush.horizontalGradient(
                             listOf(
@@ -378,7 +365,6 @@ fun ChartLaserScanningOverlay(
                         cap = StrokeCap.Round
                     )
 
-                    // Glowing edge anchors
                     drawCircle(
                         color = beamColor.copy(alpha = 0.9f),
                         radius = 6.dp.toPx(),
@@ -390,7 +376,6 @@ fun ChartLaserScanningOverlay(
                         center = Offset(w - 12.dp.toPx(), y)
                     )
 
-                    // Light particles trailing the active beam
                     if (particlesEnabled) {
                         particleSeeds.forEachIndexed { idx, xSeed ->
                             val px = w * xSeed + sin(reflectionPhase * 6.28f + idx) * 14.dp.toPx()
@@ -414,7 +399,6 @@ fun ChartLaserScanningOverlay(
                 }
             }
 
-            // Live stage telemetry chip pinned cleanly at top edge without hiding the chart candles
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = PureBlack.copy(alpha = 0.86f),
@@ -455,696 +439,466 @@ fun FloatingAnalysisPanel(
     isScanning: Boolean,
     isPaused: Boolean,
     latestResult: TradingSignalResult?,
+    latestDiagnosticResult: TradingSignalResult?,
+    isBackgroundMonitoring: Boolean,
+    monitoringMessage: String?,
+    pendingDemoTrade: PendingDemoTrade?,
+    manualConfirmPrompt: AutoTradeDecision.ManualConfirmationRequired?,
     errorMessage: String?,
     settings: UserSettings,
-    onScanNow: () -> Unit,
+    sessionState: AutoTradeSessionState,
+    onTryAgain: () -> Unit,
     onCancelScan: () -> Unit,
     onTogglePause: () -> Unit,
     onMinimize: () -> Unit,
     onStopService: () -> Unit,
     onViewDetails: (Long) -> Unit,
-    onDismissResultOk: () -> Unit,
-    onManualCorrection: (asset: String?, timeframe: ChartTimeframe?, expiry: String?) -> Unit = { _, _, _ -> },
+    onUpdateTradeAmount: (Double) -> Unit,
+    onUpdateLossLimit: (Double) -> Unit,
+    onToggleAutoTrade: (Boolean) -> Unit,
+    onConfirmRealMoney: (Boolean) -> Unit,
+    onUpdateMinSignalStrength: (Int) -> Unit,
+    onStartNewAutoTradeSession: () -> Unit,
+    onEmergencyStopAutoTrade: () -> Unit,
+    onConfirmManualRealTrade: (AutoTradeDecision.ManualConfirmationRequired) -> Unit,
+    onDismissManualRealTrade: () -> Unit,
     onSetPanelFocusable: (Boolean) -> Unit = {}
 ) {
+    var showAutoTradeSettingsModal by remember { mutableStateOf(false) }
+
     TradingVisionTheme {
         Surface(
             modifier = Modifier
-                .widthIn(min = 310.dp, max = 360.dp)
+                .widthIn(min = 316.dp, max = 368.dp)
                 .padding(8.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = PureBlack.copy(alpha = 0.90f),
+            shape = RoundedCornerShape(26.dp),
+            color = PureBlack.copy(alpha = 0.92f),
             border = BorderStroke(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(listOf(NeonCyan.copy(alpha = 0.7f), CyberViolet.copy(alpha = 0.7f)))
+                width = 1.4.dp,
+                brush = Brush.linearGradient(listOf(NeonCyan.copy(alpha = 0.75f), CyberViolet.copy(alpha = 0.75f)))
             ),
-            shadowElevation = 18.dp
+            shadowElevation = 20.dp
         ) {
             Column(
                 modifier = Modifier
                     .padding(14.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header Row (Zero manual asset/timeframe selectors)
+                // Minimal futuristic top bar (with discreet hidden VIEW DETAILS icon when diagnostics exist)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "AI TRADING VISION",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = NeonCyan
-                        )
-                        Text(
-                            text = if (settings.isDemoMode) {
-                                "AUTO-DETECT • DEMO MODE"
-                            } else {
-                                "AUTO-DETECT • LIVE VISION"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            fontSize = 9.sp
-                        )
-                    }
-                    Row {
+                    Text(
+                        text = "AI TRADING VISION",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NeonCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val diagTargetId = latestResult?.id ?: latestDiagnosticResult?.id
+                        if (diagTargetId != null && diagTargetId > 0L) {
+                            IconButton(
+                                onClick = { onViewDetails(diagTargetId) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("result_view_details_icon")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Insights,
+                                    contentDescription = "View technical details",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onTogglePause,
-                            modifier = Modifier.size(40.dp).testTag("overlay_pause_button")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("overlay_pause_button")
                         ) {
                             Icon(
                                 imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                 contentDescription = if (isPaused) "Resume analysis" else "Pause analysis",
-                                tint = TextPrimary
+                                tint = TextPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
                             onClick = onMinimize,
-                            modifier = Modifier.size(40.dp).testTag("overlay_minimize_button")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("overlay_minimize_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Minimize,
-                                contentDescription = "Minimize to floating logo",
-                                tint = TextPrimary
+                                contentDescription = "Minimize floating panel",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
                             onClick = onStopService,
-                            modifier = Modifier.size(40.dp).testTag("overlay_close_button")
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("overlay_close_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Close floating assistant",
-                                tint = SignalSellRed
+                                tint = SignalSellRed,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
 
-                // Compact live progress HUD while chart laser beams are running over the screen
-                if (isScanning) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = GlassSurfaceElevated,
-                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("SCANNING ACTIVE CHART", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-                                Text("${(progress.stage.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = SignalBuyGreen)
-                            }
-                            LinearProgressIndicator(
-                                progress = { progress.stage.progress.coerceIn(0.06f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
-                                color = NeonCyan,
-                                trackColor = GlassSurface
-                            )
-                            Text(progress.detail, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                            OutlinedButton(
-                                onClick = onCancelScan,
-                                modifier = Modifier.fillMaxWidth().height(40.dp).testTag("overlay_cancel_scan_button"),
-                                border = BorderStroke(1.dp, SignalWaitAmber),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalWaitAmber),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("CANCEL SCAN", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            }
+                if (showAutoTradeSettingsModal) {
+                    AutoTradeSettingsDialog(
+                        settings = settings,
+                        sessionState = sessionState,
+                        onUpdateTradeAmount = onUpdateTradeAmount,
+                        onUpdateLossLimit = onUpdateLossLimit,
+                        onToggleAutoTrade = onToggleAutoTrade,
+                        onConfirmRealMoney = onConfirmRealMoney,
+                        onUpdateMinSignalStrength = onUpdateMinSignalStrength,
+                        onStartNewSession = onStartNewAutoTradeSession,
+                        onEmergencyStop = onEmergencyStopAutoTrade,
+                        onDismiss = {
+                            showAutoTradeSettingsModal = false
+                            onSetPanelFocusable(false)
                         }
-                    }
-                }
-
-                if (!errorMessage.isNullOrBlank() && !isScanning) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = SignalSellRed.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.5f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("SCAN INTERRUPTED", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
-                            Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                            OutlinedButton(
-                                onClick = onScanNow,
-                                enabled = !isPaused,
-                                modifier = Modifier.fillMaxWidth().height(42.dp).testTag("overlay_retry_scan_button"),
-                                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("RETRY SCAN", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-
-                // New Result Interface
-                if (latestResult != null && !isScanning) {
-                    FloatingSignalResultCard(
-                        result = latestResult,
-                        onOk = onDismissResultOk,
-                        onViewDetails = { onViewDetails(latestResult.id) },
-                        onScanAgain = onScanNow,
-                        onManualCorrection = onManualCorrection,
-                        onSetPanelFocusable = onSetPanelFocusable
                     )
-                } else if (!isScanning) {
-                    Button(
-                        onClick = onScanNow,
-                        enabled = !isPaused,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("overlay_scan_now_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NeonCyan,
-                            contentColor = PureBlack
-                        ),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isPaused) "PAUSED — RESUME TO SCAN" else "SCAN VISIBLE CHART",
-                            fontWeight = FontWeight.Bold
+                } else {
+                    if (isScanning) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = GlassSurfaceElevated,
+                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("SCANNING CHART...", style = MaterialTheme.typography.labelLarge, color = NeonCyan)
+                                    Text("${(progress.stage.progress * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = SignalBuyGreen)
+                                }
+                                LinearProgressIndicator(
+                                    progress = { progress.stage.progress.coerceIn(0.08f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    color = NeonCyan,
+                                    trackColor = GlassSurface
+                                )
+                                OutlinedButton(
+                                    onClick = onCancelScan,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("overlay_cancel_scan_button"),
+                                    border = BorderStroke(1.dp, SignalWaitAmber),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalWaitAmber),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("CANCEL SCAN", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (!errorMessage.isNullOrBlank() && !isScanning) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = SignalSellRed.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.5f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("SCAN INTERRUPTED", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
+                                Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            }
+                        }
+                    }
+
+                    // Active Auto Trade / Session Loss Limit Compact Status Card
+                    if (settings.autoTradeEnabled || sessionState.sessionLossLimitReached || pendingDemoTrade != null) {
+                        FloatingAutoTradeStatusCard(
+                            settings = settings,
+                            sessionState = sessionState,
+                            pendingDemoTrade = pendingDemoTrade,
+                            onStartNewSession = onStartNewAutoTradeSession,
+                            onStopAutoTrade = onEmergencyStopAutoTrade
                         )
                     }
-                }
 
-                OutlinedButton(
-                    onClick = onStopService,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .testTag("overlay_stop_scanning_button"),
-                    border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalSellRed),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("STOP SCANNING", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    if (manualConfirmPrompt != null) {
+                        ManualRealTradeConfirmCard(
+                            prompt = manualConfirmPrompt,
+                            onConfirm = { onConfirmManualRealTrade(manualConfirmPrompt) },
+                            onDismiss = onDismissManualRealTrade
+                        )
+                    }
+
+                    // Main Clean Signal Area (ONLY UP / DOWN hero card OR silent monitoring state + ONLY TWO BUTTONS)
+                    if (!isScanning) {
+                        val validDirectional = latestResult?.takeIf {
+                            it.direction == SignalDirection.BUY_UP || it.direction == SignalDirection.SELL_DOWN
+                        }
+                        if (validDirectional != null) {
+                            FloatingSignalResultCard(
+                                result = validDirectional,
+                                onTryAgain = onTryAgain,
+                                onOpenAutoTrade = {
+                                    onSetPanelFocusable(true)
+                                    showAutoTradeSettingsModal = true
+                                }
+                            )
+                        } else {
+                            SilentBackgroundMonitoringCard(
+                                isPaused = isPaused,
+                                isMonitoring = isBackgroundMonitoring || settings.autoTradeEnabled,
+                                statusText = monitoringMessage,
+                                onTryAgain = onTryAgain,
+                                onOpenAutoTrade = {
+                                    onSetPanelFocusable(true)
+                                    showAutoTradeSettingsModal = true
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Clean, futuristic Hero Result Screen displaying ONLY:
+ * - Animated neon green UP or neon red DOWN directional signal (zero technical clutter)
+ * - Two primary bottom buttons: TRY AGAIN & AUTO TRADE
+ */
 @Composable
 fun FloatingSignalResultCard(
     result: TradingSignalResult,
-    onOk: () -> Unit,
-    onViewDetails: () -> Unit,
-    onScanAgain: () -> Unit,
-    onManualCorrection: (asset: String?, timeframe: ChartTimeframe?, expiry: String?) -> Unit = { _, _, _ -> },
-    onSetPanelFocusable: (Boolean) -> Unit = {}
+    onTryAgain: () -> Unit,
+    onOpenAutoTrade: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val signalColor = when (result.direction) {
-        SignalDirection.BUY_UP -> SignalBuyGreen
-        SignalDirection.SELL_DOWN -> SignalSellRed
-        SignalDirection.WAIT -> SignalWaitAmber
-        SignalDirection.NO_TRADE -> SignalNeutralGray
-    }
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    val recCount = if (result.recognizedCandleCount > 0) result.recognizedCandleCount else result.technicalSnapshot.candleCount
+    val isUp = result.direction == SignalDirection.BUY_UP
+    val signalColor = if (isUp) SignalBuyGreen else SignalSellRed
 
-    val missingAsset = result.assetNeedsVerification || result.assetName.contains("UNKNOWN", true)
-    val missingTf = result.timeframeNeedsVerification || result.detectedTimeframeLabel.contains("UNKNOWN", true)
-    val missingExpiry = result.expiryNeedsVerification || result.detectedExpiryLabel.contains("UNKNOWN", true)
-    val hasMissingMeta = missingAsset || missingTf || missingExpiry
-
-    var showManualEditor by remember(result.id, result.timestampMillis) { mutableStateOf(hasMissingMeta) }
-    var showCustomAssetInput by remember(result.id) { mutableStateOf(false) }
-    var customAssetDraft by remember(result.id) { mutableStateOf("") }
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = GlassSurface.copy(alpha = 0.96f),
-        border = BorderStroke(1.5.dp, signalColor.copy(alpha = 0.85f))
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("clean_main_signal_panel"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "AI SIGNAL GENERATED",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeonCyan,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = GlassSurfaceElevated,
-                        border = BorderStroke(1.dp, if (showManualEditor) NeonCyan else GlassBorder),
-                        modifier = Modifier
-                            .clickable {
-                                val next = !showManualEditor
-                                showManualEditor = next
-                                if (!next) {
-                                    showCustomAssetInput = false
-                                    onSetPanelFocusable(false)
-                                }
-                            }
-                            .testTag("toggle_manual_correction_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit chart labels manually",
-                                tint = NeonCyan,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = if (showManualEditor) "Hide Edit" else "Edit",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NeonCyan,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
-                    Text(
-                        text = timeFormatter.format(Date(result.timestampMillis)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp
-                    )
-                }
-            }
-
-            // Read-only automatically detected chart identity FIRST
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = GlassSurfaceElevated,
-                border = BorderStroke(1.dp, GlassBorder)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    SignalMetricRow("Detected Asset", result.assetName)
-                    SignalMetricRow("Chart Timeframe", result.detectedTimeframeLabel)
-                    SignalMetricRow("Trade Expiry", result.detectedExpiryLabel)
-                    val missingMeta = listOfNotNull(
-                        if (missingAsset) "asset pair" else null,
-                        if (missingTf) "chart timeframe" else null,
-                        if (missingExpiry) "trade expiry" else null
-                    )
-                    if (missingMeta.isNotEmpty()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 2.dp)
-                        ) {
-                            Icon(Icons.Default.WarningAmber, contentDescription = "Manual verification required", tint = SignalWaitAmber, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "Unreadable ${missingMeta.joinToString(", ")} — confirm below",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SignalWaitAmber,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Fallback-only Manual Correction (one-tap chips re-evaluate signal immediately)
-            if (showManualEditor) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = PureBlack.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("manual_correction_card")
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Manual Confirm / Override (Auto-detect stays primary):",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeonCyan,
-                            fontSize = 10.sp
-                        )
-
-                        Text("Chart Timeframe:", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val quickTimeframes = listOf(
-                                ChartTimeframe.S15,
-                                ChartTimeframe.S30,
-                                ChartTimeframe.M1,
-                                ChartTimeframe.M5,
-                                ChartTimeframe.M15,
-                                ChartTimeframe.H1
-                            )
-                            quickTimeframes.forEach { tf ->
-                                val selected = result.timeframe == tf
-                                ManualChoiceChip(
-                                    label = tf.code,
-                                    selected = selected,
-                                    onClick = { onManualCorrection(null, tf, null) },
-                                    tag = "manual_tf_${tf.code}"
-                                )
-                            }
-                        }
-
-                        Text("Trade Expiry:", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("30s", "00:01:00", "2m", "3m", "5m").forEach { exp ->
-                                val selected = result.detectedExpiryLabel.equals(exp, ignoreCase = true)
-                                ManualChoiceChip(
-                                    label = exp,
-                                    selected = selected,
-                                    onClick = { onManualCorrection(null, null, exp) },
-                                    tag = "manual_expiry_$exp"
-                                )
-                            }
-                        }
-
-                        if (missingAsset || showCustomAssetInput || !missingTf) {
-                            Text("Currency Pair:", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf("GBP/NZD", "EUR/USD", "USD/JPY", "GBP/USD", "AUD/CAD", "USD/INR (OTC)").forEach { pair ->
-                                    val selected = result.assetName.equals(pair, ignoreCase = true)
-                                    ManualChoiceChip(
-                                        label = pair,
-                                        selected = selected,
-                                        onClick = {
-                                            showCustomAssetInput = false
-                                            onSetPanelFocusable(false)
-                                            onManualCorrection(pair, null, null)
-                                        },
-                                        tag = "manual_asset_${pair.replace("/", "_").replace(" ", "_")}"
-                                    )
-                                }
-                                ManualChoiceChip(
-                                    label = if (showCustomAssetInput) "Close Custom" else "Custom Pair",
-                                    selected = showCustomAssetInput,
-                                    onClick = {
-                                        val next = !showCustomAssetInput
-                                        showCustomAssetInput = next
-                                        onSetPanelFocusable(next)
-                                    },
-                                    tag = "manual_asset_custom_toggle"
-                                )
-                            }
-                        }
-
-                        if (showCustomAssetInput) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = customAssetDraft,
-                                    onValueChange = { customAssetDraft = it.uppercase().take(18) },
-                                    placeholder = { Text("e.g. CHF/JPY", fontSize = 11.sp, color = TextMuted) },
-                                    singleLine = true,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = TextPrimary,
-                                        unfocusedTextColor = TextPrimary,
-                                        focusedBorderColor = NeonCyan,
-                                        unfocusedBorderColor = GlassBorder
-                                    ),
-                                    modifier = Modifier.weight(1f).testTag("manual_custom_asset_input")
-                                )
-                                Button(
-                                    onClick = {
-                                        if (customAssetDraft.isNotBlank()) {
-                                            onManualCorrection(customAssetDraft.trim(), null, null)
-                                            showCustomAssetInput = false
-                                            onSetPanelFocusable(false)
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = PureBlack),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.height(44.dp).testTag("manual_custom_asset_apply")
-                                ) {
-                                    Text("SET", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // PREMIUM LARGE ANIMATED HERO SIGNAL DISPLAY (Bright neon green UP / red DOWN / yellow WAIT / gray NO TRADE)
-            HeroSignalDisplayBanner(
-                direction = result.direction,
-                strengthLabel = result.signalStrengthLabel,
-                signalScore = result.signalScore,
-                signalColor = signalColor
-            )
-
-            // Structured WHY UP / WHY DOWN / WHY WAIT / WHY NO TRADE breakdown directly below Hero card
-            val whyTitle = result.whyDecisionTitle.ifBlank { "WHY ${result.direction.actionTitle}?" }
-            val decisionNote = result.shortDecisionReason.ifBlank { result.explanation }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = signalColor.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, signalColor.copy(alpha = 0.48f))
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = whyTitle,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = signalColor,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.sp
-                    )
-                    if (decisionNote.isNotBlank()) {
-                        Text(
-                            text = decisionNote,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    if (result.strongestSupportingEvidence.isNotBlank()) {
-                        Text(
-                            text = "Strongest Evidence: ${result.strongestSupportingEvidence}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SignalBuyGreen,
-                            fontSize = 10.sp
-                        )
-                    }
-                    if (result.biggestRisk.isNotBlank()) {
-                        Text(
-                            text = "Biggest Risk: ${result.biggestRisk}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SignalWaitAmber,
-                            fontSize = 10.sp
-                        )
-                    }
-                    if (result.indicatorTelemetryLine.isNotBlank()) {
-                        Text(
-                            text = result.indicatorTelemetryLine,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NeonCyan.copy(alpha = 0.90f),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 9.sp
-                        )
-                    }
-                }
-            }
-
-            // Transparent Weighted Score & Quality Check Summary
-            val passedChecks = result.qualityChecks.count { it.passed }
-            val totalChecks = result.qualityChecks.size
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = GlassSurfaceElevated.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, GlassBorder)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    SignalMetricRow(
-                        "Signal Score",
-                        "${result.signalScore}/100 (Heuristic Confluence)"
-                    )
-                    SignalMetricRow(
-                        "Score Split",
-                        "Bull ${result.bullishScore} • Bear ${result.bearishScore} • Neutral ${result.neutralConflictScore}"
-                    )
-                    SignalMetricRow(
-                        "Missing Penalty",
-                        if (result.missingIndicatorPenalty > 0) "-${result.missingIndicatorPenalty} (${result.missingIndicatorNote})" else "0 (None)"
-                    )
-                    SignalMetricRow(
-                        "S/R Risk",
-                        result.supportResistanceRisk.takeIf { it != "Unavailable" } ?: result.supportResistanceSummary
-                    )
-                    SignalMetricRow(
-                        "Data Quality",
-                        "${result.candleQualityTier.label} ($recCount unique candles)"
-                    )
-                    if (totalChecks > 0) {
-                        SignalMetricRow(
-                            "Quality Checks",
-                            "$passedChecks/$totalChecks verified"
-                        )
-                    }
-                    if (result.mainReasons.isNotEmpty()) {
-                        SignalMetricRow(
-                            "Main Reasons",
-                            result.mainReasons.joinToString(" • ")
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = GlassBorder)
-            Text("Technical Telemetry:", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-            SignalMetricRow("Market Direction", result.marketTrend)
-            SignalMetricRow("EMA", result.emaSummary)
-            SignalMetricRow("RSI", result.rsiSummary)
-            SignalMetricRow("MACD", result.macdSummary)
-            SignalMetricRow("Support & Res", result.supportResistanceSummary)
-            SignalMetricRow("Pattern", result.candlestickPattern)
-            SignalMetricRow("Volatility", result.volatilitySummary)
-
-            if (result.modelUsed.startsWith("Local")) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SignalWaitAmber.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, SignalWaitAmber.copy(alpha = 0.45f))
-                ) {
-                    Text(
-                        text = "Local OHLC Mode • ${result.secondaryVerificationStatus}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SignalWaitAmber,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Button(
-                    onClick = onOk,
-                    modifier = Modifier.weight(1f).height(46.dp).testTag("result_ok_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = signalColor, contentColor = PureBlack),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("OK", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-                OutlinedButton(
-                    onClick = onViewDetails,
-                    modifier = Modifier.weight(1.4f).height(46.dp).testTag("result_view_details_button"),
-                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("VIEW ANALYSIS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            OutlinedButton(
-                onClick = onScanAgain,
-                modifier = Modifier.fillMaxWidth().height(44.dp).testTag("result_scan_again_button"),
-                border = BorderStroke(1.dp, CyberViolet.copy(alpha = 0.65f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("SCAN AGAIN", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-
-            Text(
-                text = "Analysis score measures indicator alignment only — not a guaranteed winning probability.",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextMuted,
-                fontSize = 9.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun ManualChoiceChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    tag: String
-) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) NeonCyan.copy(alpha = 0.24f) else GlassSurfaceElevated,
-        border = BorderStroke(1.dp, if (selected) NeonCyan else GlassBorder),
-        modifier = Modifier
-            .clickable { onClick() }
-            .testTag(tag)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) NeonCyan else TextPrimary,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+        HeroDirectionalSignalBanner(
+            isUp = isUp,
+            signalColor = signalColor
+        )
+        TwoMainActionButtons(
+            accentColor = signalColor,
+            onTryAgain = onTryAgain,
+            onOpenAutoTrade = onOpenAutoTrade
         )
     }
 }
 
 @Composable
-private fun HeroSignalDisplayBanner(
-    direction: SignalDirection,
-    strengthLabel: String,
-    signalScore: Int,
+fun SilentBackgroundMonitoringCard(
+    isPaused: Boolean,
+    isMonitoring: Boolean,
+    statusText: String?,
+    onTryAgain: () -> Unit,
+    onOpenAutoTrade: () -> Unit
+) {
+    val infinite = rememberInfiniteTransition(label = "silent_monitor")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "monitor_pulse"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("silent_monitoring_panel"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF0A121C),
+            border = BorderStroke(1.6.dp, NeonCyan.copy(alpha = 0.55f * pulse)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                NeonCyan.copy(alpha = 0.24f * pulse),
+                                ElectricBlue.copy(alpha = 0.08f * pulse),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = size.minDimension * 0.65f
+                        ),
+                        radius = size.minDimension * 0.65f,
+                        center = center
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = NeonCyan.copy(alpha = 0.16f),
+                        border = BorderStroke(1.5.dp, NeonCyan.copy(alpha = pulse)),
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.AutoMode,
+                                contentDescription = "Background chart monitoring",
+                                tint = NeonCyan,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = when {
+                            isPaused -> "MONITORING PAUSED"
+                            isMonitoring -> "MONITORING CHART..."
+                            else -> "READY TO SCAN"
+                        },
+                        color = TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = statusText ?: "Scanning silently until a clean UP / DOWN setup appears.",
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        TwoMainActionButtons(
+            accentColor = NeonCyan,
+            onTryAgain = onTryAgain,
+            onOpenAutoTrade = onOpenAutoTrade
+        )
+    }
+}
+
+@Composable
+private fun TwoMainActionButtons(
+    accentColor: Color,
+    onTryAgain: () -> Unit,
+    onOpenAutoTrade: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("main_two_buttons_row"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Button(
+            onClick = onTryAgain,
+            modifier = Modifier
+                .weight(1f)
+                .height(54.dp)
+                .testTag("result_try_again_button"),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accentColor,
+                contentColor = PureBlack
+            ),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "TRY AGAIN",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        OutlinedButton(
+            onClick = onOpenAutoTrade,
+            modifier = Modifier
+                .weight(1f)
+                .height(54.dp)
+                .testTag("result_auto_trade_button"),
+            border = BorderStroke(1.5.dp, NeonCyan.copy(alpha = 0.85f)),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = GlassSurfaceElevated,
+                contentColor = NeonCyan
+            ),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoMode,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "AUTO TRADE",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroDirectionalSignalBanner(
+    isUp: Boolean,
     signalColor: Color
 ) {
     val infinite = rememberInfiniteTransition(label = "hero_signal_anim")
     val pulseScale by infinite.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.09f,
+        initialValue = 0.93f,
+        targetValue = 1.11f,
         animationSpec = infiniteRepeatable(
-            animation = tween(820, easing = FastOutSlowInEasing),
+            animation = tween(780, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "hero_pulse_scale"
@@ -1153,7 +907,7 @@ private fun HeroSignalDisplayBanner(
         initialValue = 0.55f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = FastOutSlowInEasing),
+            animation = tween(920, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "hero_glow_alpha"
@@ -1162,7 +916,7 @@ private fun HeroSignalDisplayBanner(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2100, easing = LinearEasing),
+            animation = tween(2000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "hero_particle_phase"
@@ -1171,31 +925,16 @@ private fun HeroSignalDisplayBanner(
         listOf(0.08f, 0.18f, 0.29f, 0.42f, 0.56f, 0.69f, 0.81f, 0.92f)
     }
 
-    val heroIcon = when (direction) {
-        SignalDirection.BUY_UP -> Icons.Default.ArrowUpward
-        SignalDirection.SELL_DOWN -> Icons.Default.ArrowDownward
-        SignalDirection.WAIT -> Icons.Default.HourglassTop
-        SignalDirection.NO_TRADE -> Icons.Default.WarningAmber
-    }
-
-    val heroSubLabel = when (direction) {
-        SignalDirection.BUY_UP -> "BULLISH CONFLUENCE • SCORE $signalScore/100"
-        SignalDirection.SELL_DOWN -> "BEARISH CONFLUENCE • SCORE $signalScore/100"
-        SignalDirection.WAIT -> "WAITING FOR CLEAN EDGE • SCORE $signalScore/100"
-        SignalDirection.NO_TRADE -> "CRITICAL DATA MISSING • DO NOT TRADE"
-    }
-
-    val bannerBg = when (direction) {
-        SignalDirection.BUY_UP -> Color(0xFF062819)
-        SignalDirection.SELL_DOWN -> Color(0xFF2B0914)
-        SignalDirection.WAIT -> Color(0xFF251B04)
-        SignalDirection.NO_TRADE -> Color(0xFF141821)
-    }
+    val topGradientColor = if (isUp) Color(0xFF0A472A) else Color(0xFF4A0D1D)
+    val bottomGradientColor = if (isUp) Color(0xFF031A0F) else Color(0xFF1A040A)
+    val heroText = if (isUp) "UP" else "DOWN"
+    val heroIcon = if (isUp) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = bannerBg,
-        border = BorderStroke(2.2.dp, signalColor.copy(alpha = glowAlpha)),
+        shape = RoundedCornerShape(24.dp),
+        color = bottomGradientColor,
+        border = BorderStroke(2.6.dp, signalColor.copy(alpha = glowAlpha)),
+        shadowElevation = 18.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("hero_signal_banner")
@@ -1203,68 +942,63 @@ private fun HeroSignalDisplayBanner(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(118.dp),
+                .height(210.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Neon radial aura + animated particles (green rising, red falling, amber shimmer)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+
                 drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            signalColor.copy(alpha = 0.42f * glowAlpha),
-                            signalColor.copy(alpha = 0.14f * glowAlpha),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.5f, h * 0.5f),
-                        radius = w * 0.66f
+                    brush = Brush.verticalGradient(
+                        colors = listOf(topGradientColor, bottomGradientColor)
                     )
                 )
 
-                if (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN || direction == SignalDirection.WAIT) {
-                    val isUp = direction == SignalDirection.BUY_UP
-                    val isWait = direction == SignalDirection.WAIT
-                    particleSeeds.forEachIndexed { idx, xRatio ->
-                        val localPhase = (particlePhase + idx * 0.13f) % 1f
-                        val py = when {
-                            isWait -> h * 0.5f + sin(localPhase * 6.28f + idx) * (h * 0.28f)
-                            isUp -> h * (1f - localPhase)
-                            else -> h * localPhase
-                        }
-                        val px = w * xRatio + sin(localPhase * 6.28f + idx) * 8.dp.toPx()
-                        val alpha = (1f - kotlin.math.abs(localPhase - 0.5f) * 2f).coerceIn(0.18f, 0.95f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(signalColor.copy(alpha = alpha * 0.92f), Color.Transparent),
-                                center = Offset(px, py),
-                                radius = 10.dp.toPx()
-                            ),
-                            radius = 10.dp.toPx(),
-                            center = Offset(px, py)
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = alpha),
-                            radius = 2.dp.toPx(),
-                            center = Offset(px, py)
-                        )
-                    }
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            signalColor.copy(alpha = 0.48f * glowAlpha),
+                            signalColor.copy(alpha = 0.16f * glowAlpha),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.5f, h * 0.48f),
+                        radius = w * 0.70f
+                    )
+                )
+
+                particleSeeds.forEachIndexed { idx, xRatio ->
+                    val localPhase = (particlePhase + idx * 0.13f) % 1f
+                    val py = if (isUp) h * (1f - localPhase) else h * localPhase
+                    val px = w * xRatio + sin(localPhase * 6.28f + idx) * 10.dp.toPx()
+                    val alpha = (1f - abs(localPhase - 0.5f) * 2f).coerceIn(0.20f, 0.96f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(signalColor.copy(alpha = alpha * 0.95f), Color.Transparent),
+                            center = Offset(px, py),
+                            radius = 12.dp.toPx()
+                        ),
+                        radius = 12.dp.toPx(),
+                        center = Offset(px, py)
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = alpha),
+                        radius = 2.4.dp.toPx(),
+                        center = Offset(px, py)
+                    )
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = signalColor.copy(alpha = 0.30f),
-                    border = BorderStroke(2.dp, signalColor.copy(alpha = glowAlpha)),
+                    shape = RoundedCornerShape(24.dp),
+                    color = signalColor.copy(alpha = 0.28f),
+                    border = BorderStroke(2.4.dp, signalColor.copy(alpha = glowAlpha)),
                     modifier = Modifier
-                        .size(68.dp)
+                        .size(92.dp)
                         .graphicsLayer {
                             scaleX = pulseScale
                             scaleY = pulseScale
@@ -1273,34 +1007,485 @@ private fun HeroSignalDisplayBanner(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = heroIcon,
-                            contentDescription = strengthLabel,
-                            tint = if (direction == SignalDirection.NO_TRADE) signalColor else Color.White,
-                            modifier = Modifier.size(44.dp)
+                            contentDescription = "$heroText signal",
+                            tint = Color.White,
+                            modifier = Modifier.size(62.dp)
                         )
                     }
                 }
 
-                Spacer(Modifier.width(14.dp))
+                Text(
+                    text = heroText,
+                    color = signalColor,
+                    fontSize = 48.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 3.sp
+                )
+            }
+        }
+    }
+}
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+@Composable
+fun FloatingAutoTradeStatusCard(
+    settings: UserSettings,
+    sessionState: AutoTradeSessionState,
+    pendingDemoTrade: PendingDemoTrade?,
+    onStartNewSession: () -> Unit,
+    onStopAutoTrade: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val limitHit = sessionState.sessionLossLimitReached
+    val borderColor = if (limitHit) SignalSellRed else if (settings.isDemoMode) SignalBuyGreen else SignalWaitAmber
+    val pnlPrefix = if (sessionState.cumulativeSessionPnlUsd >= 0) "+" else "-"
+    val pnlFormatted = "$pnlPrefix$${String.format(Locale.US, "%.2f", abs(sessionState.cumulativeSessionPnlUsd))}"
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GlassSurfaceElevated,
+        border = BorderStroke(1.3.dp, borderColor.copy(alpha = 0.8f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("floating_auto_trade_status_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (limitHit) "SESSION LOSS LIMIT REACHED" else "AUTO TRADING ACTIVE",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = borderColor,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = borderColor.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, borderColor.copy(alpha = 0.6f))
+                ) {
                     Text(
-                        text = strengthLabel.uppercase(),
-                        color = signalColor,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.4.sp
-                    )
-                    Text(
-                        text = heroSubLabel,
-                        color = TextPrimary.copy(alpha = 0.88f),
+                        text = if (settings.isDemoMode) "DEMO MODE" else "REAL MODE",
                         style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFamily,
+                        color = borderColor,
+                        fontWeight = FontWeight.Bold,
                         fontSize = 9.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
+
+            SignalMetricRow("CURRENT ASSET", sessionState.currentAsset)
+            SignalMetricRow("CURRENT TIMEFRAME", sessionState.currentTimeframe)
+            SignalMetricRow("TRADE EXPIRY", sessionState.currentExpiry)
+            SignalMetricRow("TRADE AMOUNT", "$${String.format(Locale.US, "%.2f", settings.maxTradeAmountUsd)}")
+            SignalMetricRow("SESSION LOSS LIMIT", "$${String.format(Locale.US, "%.2f", settings.dailyLossLimitUsd)}")
+            SignalMetricRow("CURRENT SESSION P/L", pnlFormatted)
+            SignalMetricRow("TRADES / CONSEC LOSS", "${sessionState.tradesExecuted} • ${sessionState.consecutiveLosses}/${settings.maxConsecutiveLosses}")
+            SignalMetricRow(
+                "NEXT SIGNAL STATUS",
+                pendingDemoTrade?.let { "Open DEMO ${it.direction.actionTitle} (${it.expiryLabel})" }
+                    ?: sessionState.nextSignalStatus
+            )
+
+            Spacer(Modifier.height(2.dp))
+            if (limitHit) {
+                Button(
+                    onClick = onStartNewSession,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("status_start_new_session_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = PureBlack),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("START NEW SESSION", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            } else {
+                Button(
+                    onClick = onStopAutoTrade,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("status_stop_auto_trade_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignalSellRed, contentColor = TextPrimary),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("STOP AUTO TRADE", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AutoTradeSettingsDialog(
+    settings: UserSettings,
+    sessionState: AutoTradeSessionState,
+    onUpdateTradeAmount: (Double) -> Unit,
+    onUpdateLossLimit: (Double) -> Unit,
+    onToggleAutoTrade: (Boolean) -> Unit,
+    onConfirmRealMoney: (Boolean) -> Unit,
+    onUpdateMinSignalStrength: (Int) -> Unit,
+    onStartNewSession: () -> Unit,
+    onEmergencyStop: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showRealMoneyConfirmStep by remember { mutableStateOf(false) }
+
+    val pnlPrefix = if (sessionState.cumulativeSessionPnlUsd >= 0) "+" else "-"
+    val pnlFormatted = "$pnlPrefix$${String.format(Locale.US, "%.2f", abs(sessionState.cumulativeSessionPnlUsd))}"
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = GlassSurface,
+        border = BorderStroke(1.4.dp, NeonCyan.copy(alpha = 0.7f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("auto_trade_settings_dialog")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "AUTO TRADE SETTINGS",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = NeonCyan,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("auto_trade_dialog_close")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Auto Trade settings", tint = TextPrimary)
+                }
+            }
+
+            if (sessionState.sessionLossLimitReached) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SignalSellRed.copy(alpha = 0.16f),
+                    border = BorderStroke(1.2.dp, SignalSellRed)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "SESSION LOSS LIMIT REACHED",
+                            color = SignalSellRed,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Cumulative session net loss reached $${String.format(Locale.US, "%.2f", settings.dailyLossLimitUsd)}. Auto Trade stays locked until you manually start a new session.",
+                            color = TextPrimary,
+                            fontSize = 11.sp
+                        )
+                        Button(
+                            onClick = onStartNewSession,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("auto_trade_new_session_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = PureBlack),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("START NEW SESSION", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            // Status Readout Card
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = GlassSurfaceElevated,
+                border = BorderStroke(1.dp, GlassBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SignalMetricRow("AUTO TRADE", if (settings.autoTradeEnabled) "ON" else "OFF")
+                    SignalMetricRow("TRADE AMOUNT", "$${String.format(Locale.US, "%.2f", settings.maxTradeAmountUsd)} (Fixed)")
+                    SignalMetricRow("SESSION LOSS LIMIT", "$${String.format(Locale.US, "%.2f", settings.dailyLossLimitUsd)}")
+                    SignalMetricRow("CUMULATIVE SESSION P/L", pnlFormatted)
+                    SignalMetricRow("TRADES EXECUTED", "${sessionState.tradesExecuted}")
+                    SignalMetricRow("CONSECUTIVE LOSSES", "${sessionState.consecutiveLosses} / ${settings.maxConsecutiveLosses}")
+                }
+            }
+
+            Text("Trade Amount (Fixed — No Martingale)", style = MaterialTheme.typography.labelLarge, color = TextPrimary, fontSize = 12.sp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(1.0, 2.0, 5.0, 10.0, 25.0).forEach { amt ->
+                    SettingPillButton(
+                        label = "$${amt.toInt()}",
+                        selected = abs(settings.maxTradeAmountUsd - amt) < 0.01,
+                        accent = NeonCyan,
+                        tag = "trade_amount_${amt.toInt()}",
+                        onClick = { onUpdateTradeAmount(amt) }
+                    )
+                }
+            }
+
+            Text("Max Total Session Loss Limit (Cumulative)", style = MaterialTheme.typography.labelLarge, color = TextPrimary, fontSize = 12.sp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(1.0, 2.0, 3.0).forEach { lim ->
+                    SettingPillButton(
+                        label = "$${lim.toInt()}",
+                        selected = abs(settings.dailyLossLimitUsd - lim) < 0.01,
+                        accent = SignalSellRed,
+                        tag = "loss_limit_${lim.toInt()}",
+                        onClick = { onUpdateLossLimit(lim) }
+                    )
+                }
+            }
+
+            Text("Trading Mode", style = MaterialTheme.typography.labelLarge, color = TextPrimary, fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingPillButton(
+                    label = "DEMO MODE (SAFE)",
+                    selected = settings.isDemoMode,
+                    accent = SignalBuyGreen,
+                    tag = "mode_demo_button",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showRealMoneyConfirmStep = false
+                        onConfirmRealMoney(false)
+                    }
+                )
+                SettingPillButton(
+                    label = "REAL MONEY",
+                    selected = !settings.isDemoMode && settings.realMoneyConfirmed,
+                    accent = SignalWaitAmber,
+                    tag = "mode_real_button",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (settings.isDemoMode || !settings.realMoneyConfirmed) {
+                            showRealMoneyConfirmStep = true
+                        }
+                    }
+                )
+            }
+
+            if (showRealMoneyConfirmStep) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SignalWaitAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, SignalWaitAmber)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = SignalWaitAmber, modifier = Modifier.size(16.dp))
+                            Text("Confirm Real Money Mode", color = SignalWaitAmber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Text(
+                            text = "Real money trading carries capital loss risk. Without an official broker API connection, orders require manual confirmation and will never simulate taps or report false fills.",
+                            color = TextPrimary,
+                            fontSize = 11.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    onConfirmRealMoney(true)
+                                    showRealMoneyConfirmStep = false
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("confirm_real_money_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = SignalWaitAmber, contentColor = PureBlack),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("CONFIRM REAL", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { showRealMoneyConfirmStep = false },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("KEEP DEMO", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text("Min Auto Trade Signal Strength (Default 65/100)", style = MaterialTheme.typography.labelLarge, color = TextPrimary, fontSize = 12.sp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(65, 70, 75, 80).forEach { threshold ->
+                    SettingPillButton(
+                        label = "$threshold/100",
+                        selected = settings.minAutoTradeSignalStrength == threshold,
+                        accent = CyberViolet,
+                        tag = "min_score_$threshold",
+                        onClick = { onUpdateMinSignalStrength(threshold) }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = GlassBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { onToggleAutoTrade(!settings.autoTradeEnabled) },
+                    enabled = !sessionState.sessionLossLimitReached,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("auto_trade_toggle_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (settings.autoTradeEnabled) SignalWaitAmber else SignalBuyGreen,
+                        contentColor = PureBlack
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = if (settings.autoTradeEnabled) "PAUSE AUTO TRADE" else "START AUTO TRADE",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        onEmergencyStop()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("auto_trade_emergency_stop_button"),
+                    border = BorderStroke(1.2.dp, SignalSellRed),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalSellRed),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("STOP", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualRealTradeConfirmCard(
+    prompt: AutoTradeDecision.ManualConfirmationRequired,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = SignalWaitAmber.copy(alpha = 0.14f),
+        border = BorderStroke(1.2.dp, SignalWaitAmber),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("manual_real_trade_confirm_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "MANUAL EXECUTION CONFIRMATION",
+                style = MaterialTheme.typography.labelLarge,
+                color = SignalWaitAmber,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = prompt.reason,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+                fontSize = 11.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignalWaitAmber, contentColor = PureBlack),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("LOG CONFIRMED", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("DISMISS", fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingPillButton(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    tag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) accent.copy(alpha = 0.24f) else GlassSurfaceElevated,
+        border = BorderStroke(1.2.dp, if (selected) accent else GlassBorder),
+        modifier = modifier
+            .height(48.dp)
+            .clickable { onClick() }
+            .testTag(tag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        ) {
+            Text(
+                text = label,
+                color = if (selected) accent else TextPrimary,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                fontSize = 12.sp,
+                fontFamily = JetBrainsMonoFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

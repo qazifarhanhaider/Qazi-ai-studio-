@@ -476,7 +476,8 @@ class TradingSignalEngine(
             entryPrice = entryPriceNumeric,
             countdownAtScan = ocr.countdown.rawLabel,
             isDemoMode = isDemoMode,
-            backtestOutcome = "PENDING"
+            backtestOutcome = "PENDING",
+            strengthCategory = finalWeightedSynthesis.strengthCategory
         )
 
         val savedId = signalRepository.saveSignal(result)
@@ -648,7 +649,8 @@ class TradingSignalEngine(
             higherTimeframeSummary = higherTfSummary,
             timeframeAgreement = multiTimeframes,
             diagnosticStatus = updatedDiag,
-            explanation = synth.rationale
+            explanation = synth.rationale,
+            strengthCategory = synth.strengthCategory
         )
         signalRepository.updateSignalResult(updatedResult)
         return updatedResult

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -56,9 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.AiModelProfile
+import com.example.domain.model.AutoTradeSessionState
 import com.example.domain.model.ExecutionLogItem
 import com.example.domain.model.LaserBeamIntensity
 import com.example.domain.model.UserSettings
+import com.example.ui.theme.CyberViolet
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.GlassSurfaceElevated
@@ -74,17 +75,19 @@ import com.example.ui.theme.TextSecondary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
+    sessionState: AutoTradeSessionState,
     isServiceRunning: Boolean,
     executionLogs: List<ExecutionLogItem>,
     onSelectModel: (AiModelProfile) -> Unit,
     onToggleSecondaryVerification: (Boolean) -> Unit,
     onToggleAutoFinalVerify: (Boolean) -> Unit,
-    onToggleDemoMode: (Boolean) -> Unit,
+    onConfirmRealMoney: (Boolean) -> Unit,
     onToggleSignalNotifications: (Boolean) -> Unit,
     onToggleSignalSound: (Boolean) -> Unit,
     onToggleScanningAnimation: (Boolean) -> Unit,
@@ -93,12 +96,15 @@ fun SettingsScreen(
     onSetAutoTradeEnabled: (Boolean) -> Unit,
     onSetMaxTradeAmount: (Double) -> Unit,
     onSetDailyLossLimit: (Double) -> Unit,
+    onSetMinAutoTradeSignalStrength: (Int) -> Unit,
+    onStartNewAutoTradeSession: () -> Unit,
     onStartCaptureFlow: () -> Unit,
     onStopCapture: () -> Unit,
     onEmergencyStop: () -> Unit,
     onBack: () -> Unit
 ) {
     var showAutoTradeWarning by remember { mutableStateOf(false) }
+    var showRealMoneyDialog by remember { mutableStateOf(false) }
     val dateFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     if (showAutoTradeWarning) {
@@ -111,14 +117,13 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Default.WarningAmber, contentDescription = null, tint = SignalWaitAmber)
-                    Text("Enable Auto Trade Safety Gate?", color = TextPrimary)
+                    Text("Enable Auto Trade?", color = TextPrimary)
                 }
             },
             text = {
                 Text(
-                    "Auto Trade carries high financial risk and is strictly restricted to officially authorized broker API integrations. " +
-                        "AI Trading Vision NEVER uses Accessibility Service or simulated taps. " +
-                        "Because no authorized broker API is currently connected, enabling this activates pre-trade safety verification and execution audit logging while dispatching manual signal notifications instead.",
+                    "Auto Trade uses fixed $${String.format(Locale.US, "%.2f", settings.maxTradeAmountUsd)} sizing (no Martingale) and halts automatically if cumulative session net loss reaches $${String.format(Locale.US, "%.2f", settings.dailyLossLimitUsd)}. " +
+                        "In DEMO MODE, trades settle locally against price data. In REAL MONEY MODE without an authorized broker API, manual confirmation is always required.",
                     color = TextSecondary
                 )
             },
@@ -130,12 +135,42 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SignalWaitAmber, contentColor = PureBlack)
                 ) {
-                    Text("I Understand — Enable Gate", fontWeight = FontWeight.Bold)
+                    Text("Enable Auto Trade", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showAutoTradeWarning = false }) {
                     Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showRealMoneyDialog) {
+        AlertDialog(
+            onDismissRequest = { showRealMoneyDialog = false },
+            containerColor = GlassSurfaceElevated,
+            title = { Text("Confirm Real Money Mode?", color = SignalWaitAmber) },
+            text = {
+                Text(
+                    "Real money trading carries capital loss risk. Without an official broker API connection, automatic execution remains disabled and requires manual confirmation in your broker app.",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onConfirmRealMoney(true)
+                        showRealMoneyDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SignalWaitAmber, contentColor = PureBlack)
+                ) {
+                    Text("Confirm Real Money Mode", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRealMoneyDialog = false }) {
+                    Text("Keep Demo Mode", color = TextSecondary)
                 }
             }
         )
@@ -172,7 +207,6 @@ fun SettingsScreen(
                 modifier = Modifier.widthIn(max = 600.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Emergency STOP Control
                 Button(
                     onClick = onEmergencyStop,
                     modifier = Modifier
@@ -187,43 +221,76 @@ fun SettingsScreen(
                     Text("EMERGENCY STOP (HALT CAPTURE & AUTO TRADE)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
 
-                // Auto Trade Safety Card (OFF by default)
+                // Auto Trade & Session Risk Management Card
+                val pnlPrefix = if (sessionState.cumulativeSessionPnlUsd >= 0) "+" else "-"
+                val pnlText = "$pnlPrefix$${String.format(Locale.US, "%.2f", abs(sessionState.cumulativeSessionPnlUsd))}"
+
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = GlassSurface,
-                    border = BorderStroke(1.dp, if (settings.autoTradeEnabled) SignalWaitAmber.copy(alpha = 0.65f) else GlassBorder)
+                    border = BorderStroke(
+                        1.dp,
+                        if (sessionState.sessionLossLimitReached) SignalSellRed
+                        else if (settings.autoTradeEnabled) SignalBuyGreen.copy(alpha = 0.65f)
+                        else GlassBorder
+                    )
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("AUTOMATIC TRADE MODE (OPTIONAL)", style = MaterialTheme.typography.labelSmall, color = SignalWaitAmber)
+                        Text("AUTO TRADE & RISK MANAGEMENT", style = MaterialTheme.typography.labelSmall, color = SignalWaitAmber)
+
+                        if (sessionState.sessionLossLimitReached) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SignalSellRed.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, SignalSellRed)
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("SESSION LOSS LIMIT REACHED", color = SignalSellRed, fontWeight = FontWeight.ExtraBold)
+                                    Text("Cumulative loss reached $${String.format(Locale.US, "%.2f", settings.dailyLossLimitUsd)}. Start a new session manually to resume.", color = TextPrimary, fontSize = 12.sp)
+                                    Button(
+                                        onClick = onStartNewAutoTradeSession,
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = PureBlack)
+                                    ) {
+                                        Text("START NEW SESSION", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Session P/L: $pnlText • Trades: ${sessionState.tradesExecuted} • Consec Losses: ${sessionState.consecutiveLosses}/${settings.maxConsecutiveLosses}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan,
+                            fontFamily = JetBrainsMonoFamily
+                        )
+
                         SettingToggleRow(
-                            title = "Auto Trade: ${if (settings.autoTradeEnabled) "ON (GATED)" else "OFF"}",
-                            subtitle = if (settings.authorizedBrokerConnected) {
-                                "Authorized broker API verified. Max trade & daily loss limits enforced."
+                            title = "Auto Trade: ${if (settings.autoTradeEnabled) "ON" else "OFF"}",
+                            subtitle = if (settings.isDemoMode) {
+                                "DEMO MODE active — simulated trade execution & expiry tracking."
                             } else {
-                                "No authorized broker API connected — execution remains safely blocked; sends manual alerts only."
+                                "REAL MONEY MODE — requires explicit confirmation / authorized broker API."
                             },
                             checked = settings.autoTradeEnabled,
                             onCheckedChange = { wantOn ->
-                                if (wantOn) {
-                                    showAutoTradeWarning = true
-                                } else {
-                                    onSetAutoTradeEnabled(false)
-                                }
+                                if (sessionState.sessionLossLimitReached) return@SettingToggleRow
+                                if (wantOn) showAutoTradeWarning = true else onSetAutoTradeEnabled(false)
                             }
                         )
 
                         HorizontalDivider(color = GlassBorder)
-                        Text("Maximum Trade Amount (USD)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text("Trade Amount (Fixed USD — No Martingale)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(5.0, 10.0, 25.0, 50.0, 100.0).forEach { amt ->
+                            listOf(1.0, 2.0, 5.0, 10.0, 25.0).forEach { amt ->
                                 FilterChip(
-                                    selected = settings.maxTradeAmountUsd == amt,
+                                    selected = abs(settings.maxTradeAmountUsd - amt) < 0.01,
                                     onClick = { onSetMaxTradeAmount(amt) },
                                     label = { Text("$${amt.toInt()}", fontFamily = JetBrainsMonoFamily) },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -234,14 +301,14 @@ fun SettingsScreen(
                             }
                         }
 
-                        Text("Daily Loss Limit (USD)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text("Max Total Session Loss Limit (Cumulative)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(25.0, 50.0, 100.0, 250.0, 500.0).forEach { lim ->
+                            listOf(1.0, 2.0, 3.0).forEach { lim ->
                                 FilterChip(
-                                    selected = settings.dailyLossLimitUsd == lim,
+                                    selected = abs(settings.dailyLossLimitUsd - lim) < 0.01,
                                     onClick = { onSetDailyLossLimit(lim) },
                                     label = { Text("$${lim.toInt()}", fontFamily = JetBrainsMonoFamily) },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -251,6 +318,37 @@ fun SettingsScreen(
                                 )
                             }
                         }
+
+                        Text("Minimum Auto Trade Signal Strength (Default 65/100)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(65, 70, 75, 80).forEach { score ->
+                                FilterChip(
+                                    selected = settings.minAutoTradeSignalStrength == score,
+                                    onClick = { onSetMinAutoTradeSignalStrength(score) },
+                                    label = { Text("$score/100", fontFamily = JetBrainsMonoFamily) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CyberViolet.copy(alpha = 0.2f),
+                                        selectedLabelColor = CyberViolet
+                                    )
+                                )
+                            }
+                        }
+
+                        SettingToggleRow(
+                            title = "Demo Trading Mode (Safe Default)",
+                            subtitle = "Turn OFF only after explicit confirmation for Real Money mode.",
+                            checked = settings.isDemoMode,
+                            onCheckedChange = { wantDemo ->
+                                if (wantDemo) {
+                                    onConfirmRealMoney(false)
+                                } else {
+                                    showRealMoneyDialog = true
+                                }
+                            }
+                        )
                     }
                 }
 
@@ -328,7 +426,7 @@ fun SettingsScreen(
                         if (isServiceRunning) {
                             OutlinedButton(
                                 onClick = onStopCapture,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
                                 border = BorderStroke(1.dp, SignalSellRed),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = SignalSellRed)
                             ) {
@@ -337,7 +435,7 @@ fun SettingsScreen(
                         } else {
                             Button(
                                 onClick = onStartCaptureFlow,
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = PureBlack)
                             ) {
                                 Text("CONFIGURE & START CAPTURE", fontWeight = FontWeight.Bold)
@@ -396,16 +494,9 @@ fun SettingsScreen(
                             checked = settings.autoFinalVerifyAtTwoSeconds,
                             onCheckedChange = onToggleAutoFinalVerify
                         )
-                        SettingToggleRow(
-                            title = "Demo Analysis Mode (Default)",
-                            subtitle = "Marks scans for evaluation & backtesting.",
-                            checked = settings.isDemoMode,
-                            onCheckedChange = onToggleDemoMode
-                        )
                     }
                 }
 
-                // Execution Audit Log
                 if (executionLogs.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -417,7 +508,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text("AUTO TRADE SAFETY & EXECUTION LOG", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-                            executionLogs.take(6).forEach { log ->
+                            executionLogs.take(8).forEach { log ->
                                 Text(
                                     text = "[${dateFmt.format(Date(log.timestampMillis))}] ${log.status} • ${log.assetName} (${log.signalDirection}) — ${log.reason}",
                                     style = MaterialTheme.typography.labelSmall,
