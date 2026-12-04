@@ -528,7 +528,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text("FINANCIAL & AUTOMATION NOTICE", style = MaterialTheme.typography.labelLarge, color = SignalWaitAmber)
                         Text(
-                            text = "AI Trading Vision provides technical chart interpretation only. It never simulates screen taps, never uses Accessibility Service, and never claims a trade was placed without authorized broker confirmation.",
+                            text = "AI Trading Vision provides technical chart analysis and verified Demo Mode cycles. It never simulates blind coordinate taps, never bypasses auth or CAPTCHA protections, never executes unconfirmed directional bias, and always requires an authorized broker API or manual confirmation for Real Money trades.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextMuted,
                             fontSize = 12.sp

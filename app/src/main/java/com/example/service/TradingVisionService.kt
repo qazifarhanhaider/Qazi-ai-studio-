@@ -213,7 +213,7 @@ class TradingVisionService : Service() {
         setupVirtualDisplay()
         attachOrbOverlay()
         SessionCoordinator.setServiceRunning(true)
-        SessionCoordinator.setBackgroundMonitoring(true, "Monitoring chart silently for clean UP / DOWN setup...")
+        SessionCoordinator.setBackgroundMonitoring(true, "Silent background scanner active")
         SessionCoordinator.setError(null)
         restorePersistedSessionOnStart()
         startBackgroundMonitorLoop()
@@ -514,7 +514,7 @@ class TradingVisionService : Service() {
                     sessionState = enrichedSession,
                     onTryAgain = {
                         SessionCoordinator.setLatestResult(null)
-                        SessionCoordinator.setBackgroundMonitoring(true, "Scanning chart for fresh UP / DOWN setup...")
+                        SessionCoordinator.setError(null)
                         triggerChartScan(silentBackground = false)
                     },
                     onCancelScan = { cancelActiveScan() },
@@ -723,27 +723,39 @@ class TradingVisionService : Service() {
                 // Always store full diagnostic snapshot silently for hidden VIEW DETAILS
                 SessionCoordinator.setLatestDiagnosticResult(result)
 
-                // Clean main result panel displays ONLY valid directional UP / DOWN signals
-                if (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN) {
+                if (result.dominantBiasDirection == SignalDirection.BUY_UP ||
+                    result.dominantBiasDirection == SignalDirection.SELL_DOWN
+                ) {
+                    // Chart is readable: show UP or DOWN (with clear badge for Confirmed Setup vs Directional Bias Only)
                     SessionCoordinator.setLatestResult(result)
-                    evaluateAndHandleAutoTrade(result, settings)
-                } else {
-                    // Never fabricate signals and do not pop a large WAIT card; continue silent monitoring
-                    if (!silentBackground || SessionCoordinator.latestResult.value == null) {
-                        SessionCoordinator.setLatestResult(null)
+                    if (result.isConfirmedEntrySetup &&
+                        (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN)
+                    ) {
+                        evaluateAndHandleAutoTrade(result, settings)
+                    } else {
                         SessionCoordinator.setBackgroundMonitoring(
                             monitoring = true,
-                            message = "Monitoring chart silently for clean UP / DOWN setup..."
+                            message = "Bias ${result.dominantBiasDirection.actionTitle} — scanning for confirmed entry"
                         )
                     }
+                } else {
+                    // Never fabricate UP/DOWN when chart data is unreadable/corrupted/missing (<6 candles)
+                    SessionCoordinator.setLatestResult(null)
+                    SessionCoordinator.setError(
+                        result.shortDecisionReason.ifBlank {
+                            "Chart data unreadable or insufficient candles — open a candlestick chart and tap TRY AGAIN."
+                        }
+                    )
                 }
 
                 if (settings.signalSoundEnabled &&
+                    result.isConfirmedEntrySetup &&
                     result.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN)
                 ) {
                     playSignalCompletionChime()
                 }
                 if (settings.signalNotificationsEnabled &&
+                    result.isConfirmedEntrySetup &&
                     result.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN)
                 ) {
                     postSignalNotification(result)
@@ -954,11 +966,27 @@ class TradingVisionService : Service() {
                             )
                         }
                     }
+
+                    // Step 14: Continuous repeated auto-trade cycle — automatically start fresh chart scan without manual TRY AGAIN
+                    val canContinueLoop = !updatedSession.sessionLossLimitReached &&
+                        settings.autoTradeEnabled &&
+                        !SessionCoordinator.isPaused.value &&
+                        updatedSession.consecutiveLosses < settings.maxConsecutiveLosses &&
+                        updatedSession.tradesExecuted < settings.maxTradesPerSession
+                    if (canContinueLoop) {
+                        lastSilentScanTimestamp = 0L
+                        delay(450L)
+                        if (isServiceActiveForScan()) {
+                            triggerChartScan(silentBackground = true)
+                        }
+                    }
                     continue
                 }
 
-                // 2. Continuous Silent Chart Monitoring loop (never stays stuck on MONITORING CHART...)
-                val panelWaitingForSignal = SessionCoordinator.isPanelOpen.value && SessionCoordinator.latestResult.value == null
+                // 2. Continuous Silent Chart Monitoring loop
+                val panelWaitingForSignal = SessionCoordinator.isPanelOpen.value &&
+                    SessionCoordinator.latestResult.value == null &&
+                    SessionCoordinator.errorMessage.value == null
                 val shouldSilentRescan = (settings.autoTradeEnabled ||
                     SessionCoordinator.isBackgroundMonitoring.value ||
                     panelWaitingForSignal) &&
@@ -1014,7 +1042,12 @@ class TradingVisionService : Service() {
 
     private suspend fun captureLatestScreenBitmap(): Bitmap? = withContext(Dispatchers.Default) {
         val reader = imageReader ?: return@withContext null
-        val image = reader.acquireLatestImage() ?: return@withContext null
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (e: Exception) {
+            Log.w(TAG, "ImageReader acquireLatestImage failed during display transition", e)
+            null
+        } ?: return@withContext null
         try {
             val planes = image.planes
             val buffer = planes[0].buffer

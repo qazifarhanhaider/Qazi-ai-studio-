@@ -618,22 +618,6 @@ fun FloatingAnalysisPanel(
                         }
                     }
 
-                    if (!errorMessage.isNullOrBlank() && !isScanning) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = SignalSellRed.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, SignalSellRed.copy(alpha = 0.5f))
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("SCAN INTERRUPTED", style = MaterialTheme.typography.labelLarge, color = SignalSellRed)
-                                Text(errorMessage, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                            }
-                        }
-                    }
-
                     // Active Auto Trade / Execution Verification / Session Loss Limit Status Card
                     if (settings.autoTradeEnabled ||
                         sessionState.sessionLossLimitReached ||
@@ -657,14 +641,15 @@ fun FloatingAnalysisPanel(
                         )
                     }
 
-                    // Main Clean Signal Area (ONLY UP / DOWN hero card OR silent monitoring state + ONLY TWO BUTTONS)
+                    // Main Clean Signal Area (ONLY UP / DOWN hero OR compact Technical Error Indicator + ONLY TWO BUTTONS)
                     if (!isScanning) {
-                        val validDirectional = latestResult?.takeIf {
-                            it.direction == SignalDirection.BUY_UP || it.direction == SignalDirection.SELL_DOWN
+                        val readableDirectional = latestResult?.takeIf {
+                            it.dominantBiasDirection == SignalDirection.BUY_UP ||
+                                it.dominantBiasDirection == SignalDirection.SELL_DOWN
                         }
-                        if (validDirectional != null) {
+                        if (readableDirectional != null) {
                             FloatingSignalResultCard(
-                                result = validDirectional,
+                                result = readableDirectional,
                                 onTryAgain = onTryAgain,
                                 onOpenAutoTrade = {
                                     onSetPanelFocusable(true)
@@ -672,10 +657,17 @@ fun FloatingAnalysisPanel(
                                 }
                             )
                         } else {
-                            SilentBackgroundMonitoringCard(
-                                isPaused = isPaused,
-                                isMonitoring = isBackgroundMonitoring || settings.autoTradeEnabled,
-                                statusText = monitoringMessage,
+                            val errText = errorMessage?.takeIf { it.isNotBlank() }
+                                ?: latestDiagnosticResult?.takeIf {
+                                    it.dominantBiasDirection == SignalDirection.NO_TRADE
+                                }?.shortDecisionReason?.takeIf { it.isNotBlank() }
+                                ?: if (isPaused) {
+                                    "Scanner paused — resume or tap TRY AGAIN."
+                                } else {
+                                    "Chart data unreadable or missing — open a valid chart and tap TRY AGAIN."
+                                }
+                            TechnicalErrorIndicatorCard(
+                                errorText = errText,
                                 onTryAgain = onTryAgain,
                                 onOpenAutoTrade = {
                                     onSetPanelFocusable(true)
@@ -693,6 +685,7 @@ fun FloatingAnalysisPanel(
 /**
  * Clean, futuristic Hero Result Screen displaying ONLY:
  * - Animated neon green UP or neon red DOWN directional signal (zero technical clutter)
+ * - Clear distinction between Confirmed Entry Setup vs Directional Bias Only
  * - Two primary bottom buttons: TRY AGAIN & AUTO TRADE
  */
 @Composable
@@ -702,8 +695,17 @@ fun FloatingSignalResultCard(
     onOpenAutoTrade: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isUp = result.direction == SignalDirection.BUY_UP
+    val effectiveDir = if (result.dominantBiasDirection == SignalDirection.BUY_UP ||
+        result.dominantBiasDirection == SignalDirection.SELL_DOWN
+    ) {
+        result.dominantBiasDirection
+    } else {
+        result.direction
+    }
+    val isUp = effectiveDir == SignalDirection.BUY_UP
     val signalColor = if (isUp) SignalBuyGreen else SignalSellRed
+    val isConfirmedEntry = result.isConfirmedEntrySetup &&
+        (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN)
 
     Column(
         modifier = modifier
@@ -713,7 +715,8 @@ fun FloatingSignalResultCard(
     ) {
         HeroDirectionalSignalBanner(
             isUp = isUp,
-            signalColor = signalColor
+            signalColor = signalColor,
+            isConfirmedEntrySetup = isConfirmedEntry
         )
         TwoMainActionButtons(
             accentColor = signalColor,
@@ -723,96 +726,55 @@ fun FloatingSignalResultCard(
     }
 }
 
+/**
+ * Compact Technical Error Indicator displayed ONLY when chart data is missing,
+ * corrupted, or unreadable (<6 candles). Never fabricates an UP or DOWN signal.
+ */
 @Composable
-fun SilentBackgroundMonitoringCard(
-    isPaused: Boolean,
-    isMonitoring: Boolean,
-    statusText: String?,
+fun TechnicalErrorIndicatorCard(
+    errorText: String,
     onTryAgain: () -> Unit,
-    onOpenAutoTrade: () -> Unit
+    onOpenAutoTrade: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val infinite = rememberInfiniteTransition(label = "silent_monitor")
-    val pulse by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1300, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "monitor_pulse"
-    )
-
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .testTag("silent_monitoring_panel"),
+            .testTag("chart_error_indicator"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xFF0A121C),
-            border = BorderStroke(1.6.dp, NeonCyan.copy(alpha = 0.55f * pulse)),
+            shape = RoundedCornerShape(18.dp),
+            color = SignalSellRed.copy(alpha = 0.10f),
+            border = BorderStroke(1.2.dp, SignalSellRed.copy(alpha = 0.65f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(176.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                NeonCyan.copy(alpha = 0.24f * pulse),
-                                ElectricBlue.copy(alpha = 0.08f * pulse),
-                                Color.Transparent
-                            ),
-                            center = center,
-                            radius = size.minDimension * 0.65f
-                        ),
-                        radius = size.minDimension * 0.65f,
-                        center = center
-                    )
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = NeonCyan.copy(alpha = 0.16f),
-                        border = BorderStroke(1.5.dp, NeonCyan.copy(alpha = pulse)),
-                        modifier = Modifier.size(56.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.AutoMode,
-                                contentDescription = "Background chart monitoring",
-                                tint = NeonCyan,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                    }
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "Chart data unreadable",
+                    tint = SignalSellRed,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = when {
-                            isPaused -> "MONITORING PAUSED"
-                            isMonitoring -> "MONITORING CHART..."
-                            else -> "READY TO SCAN"
-                        },
-                        color = TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                    Text(
-                        text = statusText ?: "Scanning silently until a clean UP / DOWN setup appears.",
-                        color = TextSecondary,
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "CHART DATA UNAVAILABLE",
+                        color = SignalSellRed,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
                         fontSize = 12.sp
+                    )
+                    Text(
+                        text = errorText,
+                        color = TextPrimary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 12.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -898,7 +860,8 @@ private fun TwoMainActionButtons(
 @Composable
 private fun HeroDirectionalSignalBanner(
     isUp: Boolean,
-    signalColor: Color
+    signalColor: Color,
+    isConfirmedEntrySetup: Boolean
 ) {
     val infinite = rememberInfiniteTransition(label = "hero_signal_anim")
     val pulseScale by infinite.animateFloat(
@@ -936,6 +899,12 @@ private fun HeroDirectionalSignalBanner(
     val bottomGradientColor = if (isUp) Color(0xFF031A0F) else Color(0xFF1A040A)
     val heroText = if (isUp) "UP" else "DOWN"
     val heroIcon = if (isUp) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward
+    val badgeColor = if (isConfirmedEntrySetup) signalColor else SignalWaitAmber
+    val badgeText = if (isConfirmedEntrySetup) {
+        "CONFIRMED ENTRY SETUP"
+    } else {
+        "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+    }
 
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -949,7 +918,7 @@ private fun HeroDirectionalSignalBanner(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp),
+                .height(228.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -969,7 +938,7 @@ private fun HeroDirectionalSignalBanner(
                             signalColor.copy(alpha = 0.16f * glowAlpha),
                             Color.Transparent
                         ),
-                        center = Offset(w * 0.5f, h * 0.48f),
+                        center = Offset(w * 0.5f, h * 0.46f),
                         radius = w * 0.70f
                     )
                 )
@@ -998,14 +967,14 @@ private fun HeroDirectionalSignalBanner(
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = signalColor.copy(alpha = 0.28f),
                     border = BorderStroke(2.4.dp, signalColor.copy(alpha = glowAlpha)),
                     modifier = Modifier
-                        .size(92.dp)
+                        .size(88.dp)
                         .graphicsLayer {
                             scaleX = pulseScale
                             scaleY = pulseScale
@@ -1016,7 +985,7 @@ private fun HeroDirectionalSignalBanner(
                             imageVector = heroIcon,
                             contentDescription = "$heroText signal",
                             tint = Color.White,
-                            modifier = Modifier.size(62.dp)
+                            modifier = Modifier.size(58.dp)
                         )
                     }
                 }
@@ -1028,6 +997,22 @@ private fun HeroDirectionalSignalBanner(
                     fontWeight = FontWeight.Black,
                     letterSpacing = 3.sp
                 )
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = badgeColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f)),
+                    modifier = Modifier.testTag("hero_entry_status_badge")
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = badgeColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.8.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -1076,7 +1061,7 @@ fun FloatingAutoTradeStatusCard(
         exec?.state == OrderExecutionState.EXECUTION_REJECTED -> "ORDER NOT EXECUTED"
         exec?.state == OrderExecutionState.RESULT_NOT_VERIFIED -> "RESULT NOT VERIFIED"
         exec?.state == OrderExecutionState.TRADE_ACTIVE || exec?.state == OrderExecutionState.EXECUTION_CONFIRMED -> "TRADE PLACED"
-        exec?.state == OrderExecutionState.TRADE_RESULT_CONFIRMED -> "TRADE RESULT CONFIRMED"
+        exec?.state == OrderExecutionState.TRADE_RESULT_CONFIRMED -> "RESULT VERIFIED"
         settings.autoTradeEnabled -> "AUTO TRADING ACTIVE"
         else -> "EXECUTION STATUS"
     }
@@ -1121,7 +1106,7 @@ fun FloatingAutoTradeStatusCard(
                 }
             }
 
-            SignalMetricRow("EXECUTION STATE", exec?.state?.label ?: "MONITORING")
+            SignalMetricRow("EXECUTION STATE", exec?.state?.label ?: "IDLE")
             SignalMetricRow("EXECUTION STATUS", exec?.statusBanner ?: sessionState.nextSignalStatus)
             if (exec != null) {
                 SignalMetricRow("ORDER ACTION", "${exec.mappedAction} • ${exec.assetName}")

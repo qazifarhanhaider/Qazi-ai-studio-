@@ -64,7 +64,7 @@ import com.example.service.AutoTradeSettingsDialog
 import com.example.service.ChartLaserScanningOverlay
 import com.example.service.FloatingAutoTradeStatusCard
 import com.example.service.FloatingSignalResultCard
-import com.example.service.SilentBackgroundMonitoringCard
+import com.example.service.TechnicalErrorIndicatorCard
 import com.example.ui.components.DemoChartBitmapGenerator
 import com.example.ui.components.DemoScenario
 import com.example.ui.theme.GlassBorder
@@ -148,6 +148,40 @@ fun DemoChartLabScreen(
         currentExpiry = currentDiagnosticResult?.detectedExpiryLabel ?: selectedScenario.embeddedExpiry ?: "00:01:00",
         nextSignalStatus = statusNote ?: sessionState.nextSignalStatus
     )
+
+    // Continuous Repeated Auto-Trade Cycle in Demo Chart Lab:
+    // Auto-settles active demo trade when its expiry arrives and immediately launches the next fresh scan cycle.
+    var hadPendingTrade by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingDemoTrade, settings.autoTradeEnabled, sessionState.sessionLossLimitReached) {
+        if (pendingDemoTrade != null) {
+            hadPendingTrade = true
+            if (settings.autoTradeEnabled && !sessionState.sessionLossLimitReached) {
+                while (System.currentTimeMillis() < pendingDemoTrade.settleAtMillis) {
+                    delay(500L)
+                }
+                val livePrice = candles.lastOrNull()?.close ?: pendingDemoTrade.entryPrice
+                onSettleDemoTrade(livePrice)
+            }
+        } else if (hadPendingTrade) {
+            hadPendingTrade = false
+            val canRepeat = settings.autoTradeEnabled &&
+                !sessionState.sessionLossLimitReached &&
+                sessionState.consecutiveLosses < settings.maxConsecutiveLosses &&
+                sessionState.tradesExecuted < settings.maxTradesPerSession
+            if (canRepeat) {
+                delay(650L)
+                val nextBitmap = DemoChartBitmapGenerator.renderChartBitmap(
+                    candles = candles,
+                    asset = selectedScenario.embeddedAsset,
+                    timeframe = selectedScenario.embeddedTimeframe,
+                    expiryLabel = selectedScenario.embeddedExpiry,
+                    countdownSeconds = countdown,
+                    payoutPercent = selectedScenario.embeddedPayoutPercent
+                )
+                onRunScan(nextBitmap)
+            }
+        }
+    }
 
     Scaffold(
         containerColor = PureBlack,
@@ -399,18 +433,18 @@ fun DemoChartLabScreen(
                             }
                         }
                         is DemoScanUiState.Success -> {
-                            val dir = scanState.result.direction
-                            if (dir == SignalDirection.BUY_UP || dir == SignalDirection.SELL_DOWN) {
+                            val biasDir = scanState.result.dominantBiasDirection
+                            if (biasDir == SignalDirection.BUY_UP || biasDir == SignalDirection.SELL_DOWN) {
                                 FloatingSignalResultCard(
                                     result = scanState.result,
                                     onTryAgain = { triggerDemoScan() },
                                     onOpenAutoTrade = { showAutoTradeModal = true }
                                 )
                             } else {
-                                SilentBackgroundMonitoringCard(
-                                    isPaused = false,
-                                    isMonitoring = true,
-                                    statusText = statusNote ?: "Monitoring silently until a clean UP / DOWN setup appears.",
+                                TechnicalErrorIndicatorCard(
+                                    errorText = scanState.result.shortDecisionReason.ifBlank {
+                                        "Chart data unreadable or insufficient candles — try a valid chart."
+                                    },
                                     onTryAgain = { triggerDemoScan() },
                                     onOpenAutoTrade = { showAutoTradeModal = true }
                                 )

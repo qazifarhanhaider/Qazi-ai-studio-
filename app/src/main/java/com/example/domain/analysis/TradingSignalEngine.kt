@@ -398,6 +398,22 @@ class TradingSignalEngine(
 
         val entryPriceNumeric = ocr.visiblePrices.lastOrNull() ?: calibratedVision.candles.lastOrNull()?.close
 
+        val isConfirmedEntrySetup = safeDirection == SignalDirection.BUY_UP || safeDirection == SignalDirection.SELL_DOWN
+        val resolvedDominantBias = when {
+            safeDirection == SignalDirection.NO_TRADE -> SignalDirection.NO_TRADE
+            isConfirmedEntrySetup -> safeDirection
+            finalWeightedSynthesis.dominantBiasDirection in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) ->
+                finalWeightedSynthesis.dominantBiasDirection
+            aiConnected && aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) ->
+                aiOutput.direction
+            else -> SignalDirection.NO_TRADE
+        }
+        val resolvedBiasNote = when {
+            resolvedDominantBias == SignalDirection.NO_TRADE -> shortDecisionText
+            isConfirmedEntrySetup -> "CONFIRMED ENTRY SETUP"
+            else -> "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+        }
+
         val result = TradingSignalResult(
             assetName = resolvedAsset,
             assetNeedsVerification = needsAssetVerify,
@@ -408,6 +424,9 @@ class TradingSignalEngine(
             detectedExpiryLabel = resolvedExpiryLabel,
             expiryNeedsVerification = !expiryFound,
             direction = safeDirection,
+            dominantBiasDirection = resolvedDominantBias,
+            isConfirmedEntrySetup = isConfirmedEntrySetup,
+            directionalBiasNote = resolvedBiasNote,
             signalStrengthLabel = finalStrengthLabel,
             signalScore = finalWeightedSynthesis.signalScore,
             bullishScore = finalWeightedSynthesis.bullishScore,
@@ -616,6 +635,19 @@ class TradingSignalEngine(
             } else "FAILED"
         )
 
+        val manualConfirmed = safeDirection == SignalDirection.BUY_UP || safeDirection == SignalDirection.SELL_DOWN
+        val manualBias = when {
+            safeDirection == SignalDirection.NO_TRADE -> SignalDirection.NO_TRADE
+            manualConfirmed -> safeDirection
+            synth.dominantBiasDirection in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> synth.dominantBiasDirection
+            else -> SignalDirection.NO_TRADE
+        }
+        val manualBiasNote = when {
+            manualBias == SignalDirection.NO_TRADE -> synth.shortDecisionReason
+            manualConfirmed -> "CONFIRMED ENTRY SETUP"
+            else -> "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+        }
+
         val updatedResult = previous.copy(
             assetName = resolvedAsset,
             assetNeedsVerification = assetNeedsVerify,
@@ -626,6 +658,9 @@ class TradingSignalEngine(
             detectedExpiryLabel = resolvedExpiry,
             expiryNeedsVerification = !expiryFound,
             direction = safeDirection,
+            dominantBiasDirection = manualBias,
+            isConfirmedEntrySetup = manualConfirmed,
+            directionalBiasNote = manualBiasNote,
             signalStrengthLabel = strengthLabel,
             signalScore = synth.signalScore,
             bullishScore = synth.bullishScore,

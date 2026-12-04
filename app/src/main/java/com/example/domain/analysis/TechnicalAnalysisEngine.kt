@@ -694,6 +694,9 @@ object TechnicalAnalysisEngine {
 
     data class LocalSignalSynthesis(
         val direction: SignalDirection,
+        val dominantBiasDirection: SignalDirection = direction,
+        val isConfirmedEntrySetup: Boolean = (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN),
+        val directionalBiasNote: String = "",
         val signalStrengthLabel: String,
         val signalScore: Int,
         val bullishScore: Int,
@@ -756,6 +759,9 @@ object TechnicalAnalysisEngine {
         if (candles.size < 6) {
             return LocalSignalSynthesis(
                 direction = SignalDirection.NO_TRADE,
+                dominantBiasDirection = SignalDirection.NO_TRADE,
+                isConfirmedEntrySetup = false,
+                directionalBiasNote = "Unreadable chart (<6 candles)",
                 signalStrengthLabel = "NO TRADE",
                 signalScore = 0,
                 bullishScore = 0,
@@ -1577,8 +1583,28 @@ object TechnicalAnalysisEngine {
             append(" [Bull=$normBull, Bear=$normBear, Neutral=$normNeutral, MissingPenalty=-$missingPenalty (verified $activeMaxWeight/100)]")
         }
 
+        val isConfirmedEntrySetup = (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN)
+        val dominantBiasDirection = when {
+            isConfirmedEntrySetup -> direction
+            missingCriticalMetadata -> SignalDirection.NO_TRADE
+            effectiveBull > effectiveBear -> SignalDirection.BUY_UP
+            effectiveBear > effectiveBull -> SignalDirection.SELL_DOWN
+            normBull > normBear -> SignalDirection.BUY_UP
+            normBear > normBull -> SignalDirection.SELL_DOWN
+            latest.close >= candles.first().open -> SignalDirection.BUY_UP
+            else -> SignalDirection.SELL_DOWN
+        }
+        val directionalBiasNote = when {
+            dominantBiasDirection == SignalDirection.NO_TRADE -> "Chart data unreadable"
+            isConfirmedEntrySetup -> "CONFIRMED ENTRY SETUP"
+            else -> "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+        }
+
         return LocalSignalSynthesis(
             direction = direction,
+            dominantBiasDirection = dominantBiasDirection,
+            isConfirmedEntrySetup = isConfirmedEntrySetup,
+            directionalBiasNote = directionalBiasNote,
             signalStrengthLabel = strengthLabel,
             signalScore = dominantScore,
             bullishScore = normBull,

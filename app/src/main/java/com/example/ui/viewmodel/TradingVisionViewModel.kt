@@ -278,6 +278,7 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                 SessionCoordinator.setLatestDiagnosticResult(result)
 
                 if (settings.autoTradeEnabled &&
+                    result.isConfirmedEntrySetup &&
                     (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN)
                 ) {
                     val session = prefsRepo.autoTradeSession.first()
@@ -338,8 +339,12 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                             _inAppStatusNote.value = "TRADE PLACED • ${rec.mappedAction} $${String.format("%.2f", rec.tradeAmountUsd)} on ${rec.assetName}"
                         }
                     }
-                } else if (result.direction == SignalDirection.WAIT || result.direction == SignalDirection.NO_TRADE) {
-                    _inAppStatusNote.value = "Monitoring chart silently for clean UP / DOWN setup..."
+                } else if (result.dominantBiasDirection == SignalDirection.NO_TRADE) {
+                    _inAppStatusNote.value = result.shortDecisionReason.ifBlank {
+                        "Chart data unreadable or insufficient candles"
+                    }
+                } else if (!result.isConfirmedEntrySetup) {
+                    _inAppStatusNote.value = "Directional bias ${result.dominantBiasDirection.actionTitle} only — Auto Trade awaiting confirmed entry"
                 }
                 _demoScanState.value = DemoScanUiState.Success(result)
             } catch (e: CancellationException) {

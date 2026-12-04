@@ -289,7 +289,7 @@ fun PermissionSetupScreen(
                     }
                 }
 
-                // Least-privilege Accessibility note
+                // Least-privilege Accessibility & Platform Interaction note
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = GlassSurface.copy(alpha = 0.55f),
@@ -297,13 +297,13 @@ fun PermissionSetupScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Accessibility Permission Not Required",
+                            text = "Platform Automation & Safety Policy",
                             style = MaterialTheme.typography.labelLarge,
                             color = CyberViolet
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "AI Trading Vision intentionally does not request Accessibility access because it never taps Buy/Sell or interacts with trading buttons on your behalf.",
+                            text = "AI Trading Vision uses MediaProjection + Overlay only. It never requests Accessibility tap hijacking, never taps blind screen coordinates, never bypasses CAPTCHA/login security, and falls back to manual trade confirmation whenever a broker platform does not authorize automated execution.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextMuted,
                             fontSize = 12.sp

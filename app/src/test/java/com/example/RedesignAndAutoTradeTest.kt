@@ -135,10 +135,12 @@ class RedesignAndAutoTradeTest {
             }
         }
 
-        // 1. Clean Hero UP & only two primary buttons visible
+        // 1. Clean Hero UP, confirmed setup badge & only two primary buttons visible
         composeRule.onNodeWithTag("clean_main_signal_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("hero_signal_banner").assertIsDisplayed()
         composeRule.onNodeWithText("UP").assertIsDisplayed()
+        composeRule.onNodeWithTag("hero_entry_status_badge").assertIsDisplayed()
+        composeRule.onNodeWithText("CONFIRMED ENTRY SETUP").assertIsDisplayed()
         composeRule.onNodeWithTag("result_try_again_button").assertIsDisplayed()
         composeRule.onNodeWithTag("result_auto_trade_button").assertIsDisplayed()
 
@@ -161,8 +163,14 @@ class RedesignAndAutoTradeTest {
     }
 
     @Test
-    fun `DOWN signal renders red hero and WAIT never displays a WAIT card on main panel`() {
+    fun `DOWN signal renders red hero, bias-only blocks auto trade, and unreadable data shows technical error instead of WAIT`() {
         val downSignal = sampleSignal(SignalDirection.SELL_DOWN)
+        val biasOnlyUpSignal = sampleSignal(SignalDirection.BUY_UP, score = 56).copy(
+            direction = SignalDirection.WAIT,
+            dominantBiasDirection = SignalDirection.BUY_UP,
+            isConfirmedEntrySetup = false,
+            directionalBiasNote = "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+        )
         var activeResult by mutableStateOf<TradingSignalResult?>(downSignal)
 
         composeRule.setContent {
@@ -172,9 +180,9 @@ class RedesignAndAutoTradeTest {
                     isScanning = false,
                     isPaused = false,
                     latestResult = activeResult,
-                    latestDiagnosticResult = downSignal,
-                    isBackgroundMonitoring = activeResult == null,
-                    monitoringMessage = "Monitoring chart silently...",
+                    latestDiagnosticResult = activeResult ?: downSignal,
+                    isBackgroundMonitoring = false,
+                    monitoringMessage = null,
                     pendingDemoTrade = null,
                     manualConfirmPrompt = null,
                     errorMessage = null,
@@ -199,14 +207,35 @@ class RedesignAndAutoTradeTest {
             }
         }
 
+        // 1. Confirmed DOWN signal renders red hero + CONFIRMED ENTRY SETUP
         composeRule.onNodeWithText("DOWN").assertIsDisplayed()
+        composeRule.onNodeWithText("CONFIRMED ENTRY SETUP").assertIsDisplayed()
 
-        // When no valid directional signal exists (null / WAIT), panel monitors silently instead of showing WAIT card
+        // 2. Readable directional bias (not confirmed entry) shows UP hero + bias badge (no WAIT / MONITORING), and AutoTradeGuard blocks it
+        activeResult = biasOnlyUpSignal
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("UP").assertIsDisplayed()
+        composeRule.onNodeWithText("DIRECTIONAL BIAS ONLY • NO AUTO TRADE").assertIsDisplayed()
+        composeRule.onNodeWithText("WAIT").assertDoesNotExist()
+        composeRule.onNodeWithText("MONITORING CHART...").assertDoesNotExist()
+
+        val biasGuard = AutoTradeGuard.evaluateExecution(
+            signal = biasOnlyUpSignal,
+            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true, minAutoTradeSignalStrength = 40),
+            todayLossUsd = 0.0,
+            lastOrderTimestampMillis = null,
+            lastOrderAsset = null,
+            nowMillis = biasOnlyUpSignal.timestampMillis + 1_000L
+        )
+        assertTrue(biasGuard is AutoTradeDecision.Blocked)
+
+        // 3. Unreadable / missing chart data (null) shows technical error card and never fabricates UP/DOWN or WAIT
         activeResult = null
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("silent_monitoring_panel").assertIsDisplayed()
-        composeRule.onNodeWithText("MONITORING CHART...").assertIsDisplayed()
+        composeRule.onNodeWithTag("chart_error_indicator").assertIsDisplayed()
+        composeRule.onNodeWithText("CHART DATA UNAVAILABLE").assertIsDisplayed()
         composeRule.onNodeWithText("WAIT").assertDoesNotExist()
+        composeRule.onNodeWithText("MONITORING CHART...").assertDoesNotExist()
     }
 
     @Test

@@ -30,6 +30,9 @@ import com.example.domain.model.TechnicalSnapshot
 import com.example.domain.model.TradeExecutionRecord
 import com.example.domain.model.TradingSignalResult
 import com.example.domain.model.UserSettings
+import com.example.domain.trading.AutoTradeDecision
+import com.example.domain.trading.AutoTradeGuard
+import com.example.domain.trading.BrokerInteractionController
 import com.example.domain.trading.DemoModeExecutionAdapter
 import com.example.domain.trading.ExecutionAdapterResult
 import com.example.domain.trading.LivePlatformExecutionAdapter
@@ -577,5 +580,163 @@ class OrderExecutionAndLiveSignalTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("RESULT NOT VERIFIED", substring = true).onFirst().performScrollTo().assertIsDisplayed()
         composeRule.onAllNodesWithText("$0.00", substring = true).onFirst().performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `scenario 11 and 12 continuous multi-cycle repeated demo trading auto-resets and halts on session loss limit`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = UserPreferencesRepository(context)
+        repo.startNewAutoTradeSession()
+        repo.setMaxTradeAmount(1.0)
+        repo.setDailyLossLimit(1.0) // $1.00 session loss protection
+        repo.setAutoTradeEnabled(true)
+
+        val adapter = DemoModeExecutionAdapter(platformReady = true)
+
+        // Cycle 1: UP -> BUY -> TRADE ACTIVE -> settles with +$0.85 WIN -> clears activeExecution automatically
+        val t1 = 10_000_000L
+        val sig1 = testSignal(id = 1101L, asset = "USD/JPY", direction = SignalDirection.BUY_UP, entryPrice = 152.00, verifiedPayoutRate = 0.85, timestampMillis = t1)
+        val exec1 = (OrderExecutionEngine.executeValidatedSignal(
+            signal = sig1,
+            settings = repo.userSettings.first(),
+            sessionState = repo.autoTradeSession.first(),
+            adapter = adapter,
+            nowMillis = t1
+        ) as OrderExecutionOutcome.Executed).record
+        assertEquals("BUY", exec1.mappedAction)
+        repo.recordTradeOpened(exec1.assetName, t1, exec1.signalKey, exec1)
+
+        val settle1 = OrderExecutionEngine.settleActiveOrder(
+            order = exec1,
+            adapter = adapter,
+            latestObservedPrice = 152.20,
+            nowMillis = t1 + 60_000L
+        )
+        assertTrue(settle1.isWin)
+        val afterCycle1 = repo.recordTradeSettled(
+            pnlDeltaUsd = settle1.actualPnlUsd,
+            isWin = settle1.isWin,
+            isLoss = settle1.isLoss,
+            settledAtMillis = t1 + 60_000L,
+            sessionLossLimitUsd = 1.0,
+            settledRecord = settle1.updatedRecord
+        )
+        assertNull(afterCycle1.activeExecution)
+        assertFalse(afterCycle1.sessionLossLimitReached)
+        assertTrue(repo.userSettings.first().autoTradeEnabled)
+
+        // Cycle 2 (automatically follows without TRY AGAIN): DOWN -> SELL on EUR/USD -> settles as -$1.00 loss
+        // Note: cumulative P/L goes +0.85 -> -0.15 (still < $1.00 loss limit)
+        val t2 = t1 + 62_000L
+        val sig2 = testSignal(id = 1102L, asset = "EUR/USD", direction = SignalDirection.SELL_DOWN, entryPrice = 1.0900, verifiedPayoutRate = 0.84, timestampMillis = t2)
+        val exec2 = (OrderExecutionEngine.executeValidatedSignal(
+            signal = sig2,
+            settings = repo.userSettings.first(),
+            sessionState = repo.autoTradeSession.first(),
+            adapter = adapter,
+            nowMillis = t2
+        ) as OrderExecutionOutcome.Executed).record
+        assertEquals("SELL", exec2.mappedAction)
+        repo.recordTradeOpened(exec2.assetName, t2, exec2.signalKey, exec2)
+
+        val settle2 = OrderExecutionEngine.settleActiveOrder(
+            order = exec2,
+            adapter = adapter,
+            latestObservedPrice = 1.0920,
+            nowMillis = t2 + 60_000L
+        )
+        assertTrue(settle2.isLoss)
+        val afterCycle2 = repo.recordTradeSettled(
+            pnlDeltaUsd = settle2.actualPnlUsd,
+            isWin = settle2.isWin,
+            isLoss = settle2.isLoss,
+            settledAtMillis = t2 + 60_000L,
+            sessionLossLimitUsd = 1.0,
+            settledRecord = settle2.updatedRecord
+        )
+        assertNull(afterCycle2.activeExecution)
+        assertFalse(afterCycle2.sessionLossLimitReached)
+
+        // Cycle 3 (after cooldown): GBP/USD loss pushes cumulative net loss to -$1.15 >= $1.00 limit -> halts Auto Trade
+        val t3 = t2 + 160_000L
+        val sig3 = testSignal(id = 1103L, asset = "GBP/USD", direction = SignalDirection.BUY_UP, entryPrice = 1.2700, verifiedPayoutRate = 0.85, timestampMillis = t3)
+        val exec3 = (OrderExecutionEngine.executeValidatedSignal(
+            signal = sig3,
+            settings = repo.userSettings.first(),
+            sessionState = repo.autoTradeSession.first(),
+            adapter = adapter,
+            nowMillis = t3
+        ) as OrderExecutionOutcome.Executed).record
+        repo.recordTradeOpened(exec3.assetName, t3, exec3.signalKey, exec3)
+
+        val settle3 = OrderExecutionEngine.settleActiveOrder(
+            order = exec3,
+            adapter = adapter,
+            latestObservedPrice = 1.2680,
+            nowMillis = t3 + 60_000L
+        )
+        val afterCycle3 = repo.recordTradeSettled(
+            pnlDeltaUsd = settle3.actualPnlUsd,
+            isWin = settle3.isWin,
+            isLoss = settle3.isLoss,
+            settledAtMillis = t3 + 60_000L,
+            sessionLossLimitUsd = 1.0,
+            settledRecord = settle3.updatedRecord
+        )
+        assertTrue(afterCycle3.sessionLossLimitReached)
+        assertFalse(repo.userSettings.first().autoTradeEnabled)
+
+        // Cycle 4 is strictly blocked by AutoTradeGuard
+        val blockedCycle4 = AutoTradeGuard.evaluateExecution(
+            signal = testSignal(id = 1104L, asset = "AUD/USD", timestampMillis = t3 + 180_000L),
+            settings = repo.userSettings.first(),
+            todayLossUsd = afterCycle3.cumulativeNetLossUsd,
+            lastOrderTimestampMillis = afterCycle3.lastOrderTimestampMillis,
+            lastOrderAsset = afterCycle3.lastOrderAsset,
+            nowMillis = t3 + 180_000L,
+            sessionState = afterCycle3
+        )
+        assertTrue(blockedCycle4 is AutoTradeDecision.Blocked)
+    }
+
+    @Test
+    fun `scenario 13 and 14 BrokerInteractionController blocks auth_CAPTCHA prompts and verifies OrderExecutionState labels`() {
+        val sig = testSignal(direction = SignalDirection.BUY_UP)
+
+        // Security / CAPTCHA / 2FA screen blocks automation cleanly without bypassing
+        val captchaCheck = BrokerInteractionController.verifyBeforeExecution(
+            signal = sig,
+            settings = UserSettings(isDemoMode = true),
+            visibleScreenTextLines = listOf("USD/JPY", "Please complete CAPTCHA verification to continue")
+        )
+        assertTrue(captchaCheck.authOrCaptchaDetected)
+        assertFalse(captchaCheck.isSupportedTarget)
+        assertTrue(captchaCheck.requiresManualConfirmation)
+
+        // Unauthorized Real Money platform falls back to manual confirmation cleanly
+        val realGuard = AutoTradeGuard.evaluateExecution(
+            signal = sig,
+            settings = UserSettings(
+                autoTradeEnabled = true,
+                isDemoMode = false,
+                realMoneyConfirmed = true,
+                authorizedBrokerConnected = false
+            ),
+            todayLossUsd = 0.0,
+            lastOrderTimestampMillis = null,
+            lastOrderAsset = null,
+            nowMillis = sig.timestampMillis + 500L
+        )
+        assertTrue(realGuard is AutoTradeDecision.ManualConfirmationRequired)
+
+        // Verify all 8 OrderExecutionState labels match spec
+        assertEquals("SIGNAL READY", OrderExecutionState.SIGNAL_GENERATED.label)
+        assertEquals("ORDER REQUESTED", OrderExecutionState.EXECUTION_REQUESTED.label)
+        assertEquals("ORDER CONFIRMED", OrderExecutionState.EXECUTION_CONFIRMED.label)
+        assertEquals("ORDER REJECTED", OrderExecutionState.EXECUTION_REJECTED.label)
+        assertEquals("TRADE ACTIVE", OrderExecutionState.TRADE_ACTIVE.label)
+        assertEquals("TRADE COMPLETED", OrderExecutionState.TRADE_COMPLETED.label)
+        assertEquals("RESULT VERIFIED", OrderExecutionState.TRADE_RESULT_CONFIRMED.label)
+        assertEquals("RESULT NOT VERIFIED", OrderExecutionState.RESULT_NOT_VERIFIED.label)
     }
 }

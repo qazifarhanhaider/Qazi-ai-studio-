@@ -26,11 +26,11 @@ object SessionCoordinator {
     private val _analysisProgress = MutableStateFlow(AnalysisProgress())
     val analysisProgress: StateFlow<AnalysisProgress> = _analysisProgress.asStateFlow()
 
-    // Stores ONLY valid directional UP / DOWN signals for the clean main display
+    // Stores readable directional UP / DOWN signal or bias for the clean main display
     private val _latestResult = MutableStateFlow<TradingSignalResult?>(null)
     val latestResult: StateFlow<TradingSignalResult?> = _latestResult.asStateFlow()
 
-    // Stores ALL scan results silently in the background (including WAIT / NO_TRADE) for hidden VIEW DETAILS
+    // Stores ALL scan results silently in the background for hidden VIEW DETAILS
     private val _latestDiagnosticResult = MutableStateFlow<TradingSignalResult?>(null)
     val latestDiagnosticResult: StateFlow<TradingSignalResult?> = _latestDiagnosticResult.asStateFlow()
 

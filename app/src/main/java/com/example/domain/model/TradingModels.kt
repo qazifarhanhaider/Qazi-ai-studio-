@@ -254,6 +254,13 @@ data class TradingSignalResult(
     val detectedExpiryLabel: String = "UNKNOWN EXPIRY",
     val expiryNeedsVerification: Boolean = false,
     val direction: SignalDirection,
+    val dominantBiasDirection: SignalDirection = direction,
+    val isConfirmedEntrySetup: Boolean = (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN),
+    val directionalBiasNote: String = if (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN) {
+        "CONFIRMED ENTRY SETUP"
+    } else {
+        ""
+    },
     val signalStrengthLabel: String = direction.actionTitle,
     val signalScore: Int = 0,
     val bullishScore: Int = 0,
@@ -312,14 +319,14 @@ data class TradingSignalResult(
 
 @Serializable
 enum class OrderExecutionState(val label: String) {
-    SIGNAL_GENERATED("SIGNAL_GENERATED"),
-    EXECUTION_REQUESTED("EXECUTION_REQUESTED"),
-    EXECUTION_CONFIRMED("EXECUTION_CONFIRMED"),
-    EXECUTION_REJECTED("EXECUTION_REJECTED"),
-    TRADE_ACTIVE("TRADE_ACTIVE"),
-    TRADE_COMPLETED("TRADE_COMPLETED"),
-    TRADE_RESULT_CONFIRMED("TRADE_RESULT_CONFIRMED"),
-    RESULT_NOT_VERIFIED("RESULT_NOT_VERIFIED")
+    SIGNAL_GENERATED("SIGNAL READY"),
+    EXECUTION_REQUESTED("ORDER REQUESTED"),
+    EXECUTION_CONFIRMED("ORDER CONFIRMED"),
+    EXECUTION_REJECTED("ORDER REJECTED"),
+    TRADE_ACTIVE("TRADE ACTIVE"),
+    TRADE_COMPLETED("TRADE COMPLETED"),
+    TRADE_RESULT_CONFIRMED("RESULT VERIFIED"),
+    RESULT_NOT_VERIFIED("RESULT NOT VERIFIED")
 }
 
 @Serializable

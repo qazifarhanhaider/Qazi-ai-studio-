@@ -97,6 +97,9 @@ object AutoTradeGuard {
         if (signal.expiryNeedsVerification || signal.detectedExpiryLabel == "UNKNOWN EXPIRY") {
             return block("Trade expiry is UNKNOWN EXPIRY — cannot dispatch order")
         }
+        if (!signal.isConfirmedEntrySetup) {
+            return block("Directional bias only (${signal.dominantBiasDirection.actionTitle}) — not a confirmed trading entry")
+        }
         if (signal.direction != SignalDirection.BUY_UP && signal.direction != SignalDirection.SELL_DOWN) {
             return block("Signal is ${signal.direction.actionTitle} — no directional order")
         }
@@ -143,11 +146,16 @@ object AutoTradeGuard {
             return block("Duplicate order prevented for ${signal.assetName}")
         }
 
+        val platformVerification = BrokerInteractionController.verifyBeforeExecution(
+            signal = signal,
+            settings = settings
+        )
+
         // Demo Mode -> Verified Simulated Demo Trade Execution Adapter
         if (settings.isDemoMode) {
             return AutoTradeDecision.ReadyForDemoExecution(
                 baseLog.copy(
-                    status = "EXECUTION_REQUESTED",
+                    status = "ORDER REQUESTED",
                     reason = "Demo $mappedAction requested on ${signal.assetName} (${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)}, score ${signal.signalScore}/100)"
                 )
             )
@@ -157,18 +165,18 @@ object AutoTradeGuard {
         if (!settings.realMoneyConfirmed) {
             return block("Real Money mode requires explicit user confirmation")
         }
-        if (!settings.authorizedBrokerConnected) {
-            val msg = "ORDER NOT EXECUTED: Trading platform does not authorize automated UI interaction and no supported broker API is connected — use manual confirmation ($mappedAction on ${signal.assetName}, ${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)})"
+        if (!platformVerification.isSupportedTarget || platformVerification.requiresManualConfirmation || !settings.authorizedBrokerConnected) {
+            val msg = "ORDER NOT EXECUTED: ${platformVerification.verificationNote} ($mappedAction on ${signal.assetName}, ${signal.detectedExpiryLabel}, $${String.format("%.2f", fixedTradeAmount)})"
             return AutoTradeDecision.ManualConfirmationRequired(
                 reason = msg,
                 mappedActionLabel = mappedAction,
-                logItem = baseLog.copy(status = "EXECUTION_REJECTED", reason = msg)
+                logItem = baseLog.copy(status = "ORDER REJECTED", reason = msg)
             )
         }
 
         return AutoTradeDecision.ReadyForAuthorizedBroker(
             baseLog.copy(
-                status = "EXECUTION_REQUESTED",
+                status = "ORDER REQUESTED",
                 reason = "Authorized API $mappedAction requested on ${signal.assetName} (${signal.detectedExpiryLabel})"
             )
         )
