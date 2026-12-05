@@ -117,62 +117,12 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
     private val _inAppStatusNote = MutableStateFlow<String?>(null)
     val inAppStatusNote: StateFlow<String?> = _inAppStatusNote.asStateFlow()
 
+    val latestDiagnosticResult: StateFlow<TradingSignalResult?> = SessionCoordinator.latestDiagnosticResult
+
     init {
         refreshPermissions(application)
-        recoverSessionAfterRestart()
-    }
-
-    private fun recoverSessionAfterRestart() {
         viewModelScope.launch {
-            val settings = prefsRepo.userSettings.first()
-            val session = prefsRepo.autoTradeSession.first()
-            val activeExec = session.activeExecution
-            if (activeExec != null && activeExec.state == OrderExecutionState.TRADE_ACTIVE) {
-                val now = System.currentTimeMillis()
-                val expiryAt = activeExec.expiryAtMillis ?: activeExec.requestedAtMillis
-                if (now >= expiryAt) {
-                    // Active trade expired while app was closed -> cannot verify exit price without live feed -> RESULT NOT VERIFIED ($0.00)
-                    val adapter = if (activeExec.isDemoMode) DemoModeExecutionAdapter() else LivePlatformExecutionAdapter()
-                    val settlement = OrderExecutionEngine.settleActiveOrder(
-                        order = activeExec,
-                        adapter = adapter,
-                        latestObservedPrice = null,
-                        nowMillis = now
-                    )
-                    prefsRepo.recordTradeSettled(
-                        pnlDeltaUsd = 0.0,
-                        isWin = false,
-                        isLoss = false,
-                        settledAtMillis = now,
-                        sessionLossLimitUsd = settings.dailyLossLimitUsd,
-                        settledRecord = settlement.updatedRecord
-                    )
-                    signalRepo.logExecutionAttempt(settlement.logItem)
-                    SessionCoordinator.setLatestExecutionRecord(settlement.updatedRecord)
-                    _inAppStatusNote.value = "Recovered expired trade -> RESULT NOT VERIFIED ($0.00)"
-                } else {
-                    val pending = PendingDemoTrade(
-                        id = activeExec.signalId,
-                        orderId = activeExec.orderId,
-                        signalKey = activeExec.signalKey,
-                        assetName = activeExec.assetName,
-                        direction = activeExec.direction,
-                        mappedAction = activeExec.mappedAction,
-                        amountUsd = activeExec.tradeAmountUsd,
-                        entryPrice = activeExec.entryPrice ?: 0.0,
-                        expiryLabel = activeExec.confirmedExpiryLabel,
-                        openedAtMillis = activeExec.confirmedEntryTimeMillis ?: activeExec.requestedAtMillis,
-                        settleAtMillis = expiryAt,
-                        verifiedPayoutRate = activeExec.verifiedPayoutRate
-                    )
-                    _inAppPendingDemoTrade.value = pending
-                    SessionCoordinator.setPendingDemoTrade(pending)
-                    SessionCoordinator.setLatestExecutionRecord(activeExec)
-                    _inAppStatusNote.value = "Restored active trade: ${activeExec.mappedAction} ${activeExec.assetName}"
-                }
-            } else if (session.latestExecution != null) {
-                SessionCoordinator.setLatestExecutionRecord(session.latestExecution)
-            }
+            prefsRepo.setAutoTradeEnabled(false)
         }
     }
 
@@ -217,20 +167,9 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
             prefsRepo.clearActiveExecutionForEmergencyStop()
             _inAppPendingDemoTrade.value = null
             _inAppManualConfirm.value = null
-            _inAppStatusNote.value = "EMERGENCY STOP activated"
+            _inAppStatusNote.value = "Capture & overlay stopped"
             SessionCoordinator.setPendingDemoTrade(null)
             SessionCoordinator.setManualConfirmPrompt(null)
-            signalRepo.logExecutionAttempt(
-                ExecutionLogItem(
-                    timestampMillis = System.currentTimeMillis(),
-                    assetName = "ALL",
-                    expiryLabel = "N/A",
-                    signalDirection = "STOP",
-                    amountUsd = 0.0,
-                    status = "EMERGENCY_STOP",
-                    reason = "Emergency STOP triggered by user; Auto Trade disabled and capture halted"
-                )
-            )
             stopFloatingVisionService(context)
         }
     }
@@ -242,24 +181,14 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
             _inAppManualConfirm.value = null
             SessionCoordinator.setPendingDemoTrade(null)
             SessionCoordinator.setManualConfirmPrompt(null)
-            _inAppStatusNote.value = "EMERGENCY STOP — Auto Trade halted"
-            signalRepo.logExecutionAttempt(
-                ExecutionLogItem(
-                    timestampMillis = System.currentTimeMillis(),
-                    assetName = "ALL",
-                    expiryLabel = "N/A",
-                    signalDirection = "STOP",
-                    amountUsd = 0.0,
-                    status = "EMERGENCY_STOP",
-                    reason = "STOP AUTO TRADE pressed by user"
-                )
-            )
         }
     }
 
     fun analyzeChartBitmapInApp(bitmap: Bitmap) {
         viewModelScope.launch {
             val capturedAt = System.currentTimeMillis()
+            val scanId = SessionCoordinator.beginNewScan()
+            _inAppStatusNote.value = null
             _demoScanState.value = DemoScanUiState.Scanning(
                 AnalysisProgress(ScanStage.CAPTURING, "Capturing Demo Chart Lab canvas...")
             )
@@ -271,89 +200,29 @@ class TradingVisionViewModel(application: Application) : AndroidViewModel(applic
                     modelProfile = settings.primaryModel,
                     secondaryVerificationEnabled = settings.secondaryVerificationEnabled,
                     isDemoMode = settings.isDemoMode,
+                    scanId = scanId,
                     onProgress = { progress ->
                         _demoScanState.value = DemoScanUiState.Scanning(progress)
                     }
                 )
-                SessionCoordinator.setLatestDiagnosticResult(result)
-
-                if (settings.autoTradeEnabled &&
-                    result.isConfirmedEntrySetup &&
-                    (result.direction == SignalDirection.BUY_UP || result.direction == SignalDirection.SELL_DOWN)
+                SessionCoordinator.completeWithSignal(scanId, result)
+                if (!result.isConfirmedEntrySetup ||
+                    (result.direction != SignalDirection.BUY_UP && result.direction != SignalDirection.SELL_DOWN)
                 ) {
-                    val session = prefsRepo.autoTradeSession.first()
-                    val adapter = if (settings.isDemoMode) {
-                        DemoModeExecutionAdapter(platformReady = true)
-                    } else {
-                        LivePlatformExecutionAdapter(authorizedBrokerApiClient = null)
-                    }
-                    when (val outcome = OrderExecutionEngine.executeValidatedSignal(
-                        signal = result,
-                        settings = settings,
-                        sessionState = session,
-                        adapter = adapter,
-                        nowMillis = System.currentTimeMillis()
-                    )) {
-                        is OrderExecutionOutcome.BlockedByGuard -> {
-                            signalRepo.logExecutionAttempt(outcome.logItem)
-                            _inAppStatusNote.value = outcome.reason
-                            if (outcome.triggersSessionLossLock) {
-                                prefsRepo.setAutoTradeEnabled(false)
-                            }
-                        }
-                        is OrderExecutionOutcome.Rejected -> {
-                            prefsRepo.recordOrderRejected(outcome.record)
-                            SessionCoordinator.setLatestExecutionRecord(outcome.record)
-                            signalRepo.logExecutionAttempt(outcome.logItem)
-                            _inAppStatusNote.value = outcome.record.failureReason ?: "ORDER NOT EXECUTED"
-                            if (outcome.requiresManualFallback) {
-                                prefsRepo.setAutoTradeEnabled(false)
-                                _inAppManualConfirm.value = outcome.manualPrompt
-                            }
-                        }
-                        is OrderExecutionOutcome.Executed -> {
-                            val rec = outcome.record
-                            val pending = PendingDemoTrade(
-                                id = rec.signalId,
-                                orderId = rec.orderId,
-                                signalKey = rec.signalKey,
-                                assetName = rec.assetName,
-                                direction = rec.direction,
-                                mappedAction = rec.mappedAction,
-                                amountUsd = rec.tradeAmountUsd,
-                                entryPrice = rec.entryPrice ?: 0.0,
-                                expiryLabel = rec.confirmedExpiryLabel,
-                                openedAtMillis = rec.confirmedEntryTimeMillis ?: rec.requestedAtMillis,
-                                settleAtMillis = rec.expiryAtMillis ?: rec.requestedAtMillis,
-                                verifiedPayoutRate = rec.verifiedPayoutRate
-                            )
-                            prefsRepo.recordTradeOpened(
-                                asset = rec.assetName,
-                                timestampMillis = rec.confirmedEntryTimeMillis ?: rec.requestedAtMillis,
-                                signalKey = rec.signalKey,
-                                executionRecord = rec
-                            )
-                            signalRepo.logExecutionAttempt(outcome.logItem)
-                            _inAppPendingDemoTrade.value = pending
-                            SessionCoordinator.setLatestExecutionRecord(rec)
-                            _inAppStatusNote.value = "TRADE PLACED • ${rec.mappedAction} $${String.format("%.2f", rec.tradeAmountUsd)} on ${rec.assetName}"
-                        }
-                    }
-                } else if (result.dominantBiasDirection == SignalDirection.NO_TRADE) {
                     _inAppStatusNote.value = result.shortDecisionReason.ifBlank {
-                        "Chart data unreadable or insufficient candles"
+                        "No clean setup — sideways, S/R conflict, or insufficient candles"
                     }
-                } else if (!result.isConfirmedEntrySetup) {
-                    _inAppStatusNote.value = "Directional bias ${result.dominantBiasDirection.actionTitle} only — Auto Trade awaiting confirmed entry"
+                } else {
+                    _inAppStatusNote.value = null
                 }
                 _demoScanState.value = DemoScanUiState.Success(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Demo chart AI scan failed", e)
-                _demoScanState.value = DemoScanUiState.Error(
-                    e.localizedMessage ?: "Chart analysis failed. Verify network & Firebase App Check."
-                )
+                val msg = e.localizedMessage ?: "Chart analysis failed. Verify network & Firebase App Check."
+                SessionCoordinator.completeInconclusive(scanId, msg)
+                _demoScanState.value = DemoScanUiState.Error(msg)
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
             }

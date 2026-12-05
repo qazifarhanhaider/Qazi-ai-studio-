@@ -486,100 +486,30 @@ class OrderExecutionAndLiveSignalTest {
     }
 
     @Test
-    fun `overlay execution status UI displays TRADE PLACED, ORDER NOT EXECUTED, RESULT NOT VERIFIED, and STOP button`() {
-        val activeExec = TradeExecutionRecord(
-            orderId = "ORD-1",
-            signalId = 1L,
-            signalKey = "USD/JPY|1m|BUY_UP|1",
-            state = OrderExecutionState.TRADE_ACTIVE,
-            assetName = "USD/JPY",
-            timeframeLabel = "1m",
-            direction = SignalDirection.BUY_UP,
-            mappedAction = "BUY",
-            tradeAmountUsd = 1.0,
-            isDemoMode = true,
-            executionSource = "Demo Execution Engine",
-            requestedAtMillis = 1_700_000_000_000L,
-            confirmedEntryTimeMillis = 1_700_000_000_000L,
-            confirmedExpiryLabel = "1m",
-            statusBanner = "TRADE PLACED",
-            outcomeLabel = "ACTIVE"
-        )
-        val rejectedExec = activeExec.copy(
-            orderId = "ORD-2",
-            state = OrderExecutionState.EXECUTION_REJECTED,
-            statusBanner = "ORDER NOT EXECUTED",
-            failureReason = "Platform API unavailable",
-            outcomeLabel = "REJECTED"
-        )
-        val unverifiedExec = activeExec.copy(
-            orderId = "ORD-3",
-            state = OrderExecutionState.RESULT_NOT_VERIFIED,
-            statusBanner = "RESULT NOT VERIFIED",
-            verifiedPnlUsd = 0.0,
-            outcomeLabel = "RESULT NOT VERIFIED"
-        )
-
-        var currentRecord by androidx.compose.runtime.mutableStateOf(activeExec)
-        var emergencyStopped = false
-
+    fun `analysis-only overlay UI displays hero signal, non-blocking error pill, and zero auto-trade buttons`() {
         composeRule.setContent {
             TradingVisionTheme {
                 FloatingAnalysisPanel(
                     progress = AnalysisProgress(ScanStage.COMPLETE, "Complete"),
                     isScanning = false,
                     isPaused = false,
-                    latestResult = testSignal(),
-                    latestDiagnosticResult = testSignal(),
-                    isBackgroundMonitoring = false,
-                    monitoringMessage = null,
-                    pendingDemoTrade = null,
-                    manualConfirmPrompt = null,
-                    errorMessage = null,
-                    settings = UserSettings(autoTradeEnabled = true, isDemoMode = true),
-                    sessionState = AutoTradeSessionState(
-                        tradesExecuted = 1,
-                        cumulativeSessionPnlUsd = 0.0,
-                        activeExecution = if (currentRecord.state == OrderExecutionState.TRADE_ACTIVE) currentRecord else null,
-                        latestExecution = currentRecord
+                    latestResult = testSignal(direction = SignalDirection.BUY_UP, score = 82).copy(
+                        confidencePercent = 82,
+                        scanId = 7L
                     ),
-                    onTryAgain = {},
-                    onCancelScan = {},
-                    onTogglePause = {},
-                    onMinimize = {},
-                    onStopService = {},
-                    onViewDetails = {},
-                    onUpdateTradeAmount = {},
-                    onUpdateLossLimit = {},
-                    onToggleAutoTrade = {},
-                    onConfirmRealMoney = {},
-                    onUpdateMinSignalStrength = {},
-                    onStartNewAutoTradeSession = {},
-                    onEmergencyStopAutoTrade = { emergencyStopped = true },
-                    onConfirmManualRealTrade = {},
-                    onDismissManualRealTrade = {}
+                    latestDiagnosticResult = testSignal(),
+                    errorMessage = null,
+                    settings = UserSettings(autoTradeEnabled = false, isDemoMode = true),
+                    autoCollapseMillis = 0L
                 )
             }
         }
 
-        // 1. TRADE PLACED banner + mapped BUY order
-        composeRule.onNodeWithTag("floating_auto_trade_status_card").performScrollTo().assertIsDisplayed()
-        composeRule.onAllNodesWithText("TRADE PLACED", substring = true).onFirst().performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("BUY • USD/JPY").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("status_stop_auto_trade_button").performScrollTo().performClick()
-        assertTrue(emergencyStopped)
-
-        // 2. ORDER NOT EXECUTED banner + failure reason
-        currentRecord = rejectedExec
-        composeRule.waitForIdle()
-        composeRule.onAllNodesWithText("ORDER NOT EXECUTED", substring = true).onFirst().performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Platform API unavailable").performScrollTo().assertIsDisplayed()
-
-        // 3. RESULT NOT VERIFIED banner + $0.00 P/L
-        currentRecord = unverifiedExec
-        composeRule.waitForIdle()
-        composeRule.onAllNodesWithText("RESULT NOT VERIFIED", substring = true).onFirst().performScrollTo().assertIsDisplayed()
-        composeRule.onAllNodesWithText("$0.00", substring = true).onFirst().performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("clean_main_signal_panel").assertIsDisplayed()
+        composeRule.onNodeWithText("UP").assertIsDisplayed()
+        composeRule.onNodeWithText("82%").assertIsDisplayed()
+        composeRule.onNodeWithTag("result_auto_trade_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("floating_auto_trade_status_card").assertDoesNotExist()
     }
 
     @Test

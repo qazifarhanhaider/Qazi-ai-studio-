@@ -232,11 +232,7 @@ fun HomeScreen(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (settings.isDemoMode) {
-                                    "DEMO ANALYSIS • AUTO-DETECT • NOT FINANCIAL ADVICE"
-                                } else {
-                                    "LIVE CHART VISION • AUTO TRADE: ${if (settings.autoTradeEnabled) "GATED" else "OFF"}"
-                                },
+                                text = "ANALYSIS-ONLY CHART VISION • AUTO-DETECT • NO AUTO-TRADING",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                                 fontSize = 10.sp
@@ -334,7 +330,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Automatic pair, timeframe & expiry vision with holographic laser scanning and multimodal Gemini analysis.",
+                            text = "Multi-candle technical structure, candlestick patterns & multimodal Gemini analysis with 2-second auto-collapsing signals.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             textAlign = TextAlign.Center,
@@ -377,7 +373,7 @@ fun HomeScreen(
                                     color = if (isServiceRunning) SignalBuyGreen else NeonCyan
                                 )
                                 Text(
-                                    text = "AUTO-DETECT • AUTO TRADE: ${if (settings.autoTradeEnabled) "ON (GATED)" else "OFF"}",
+                                    text = "ANALYSIS ONLY • MANUAL TAP SCAN",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextPrimary
                                 )
@@ -450,7 +446,7 @@ fun HomeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassActionTile(
                             title = "Demo Chart Lab",
-                            subtitle = "Test colorful laser scanning & automatic asset/timeframe/expiry recognition",
+                            subtitle = "Test laser scanning, multi-candle technical analysis & 2s auto-collapsing signals",
                             icon = Icons.Default.AutoGraph,
                             accent = NeonCyan,
                             testTag = "open_demo_lab_card",
@@ -458,15 +454,15 @@ fun HomeScreen(
                         )
                         GlassActionTile(
                             title = "Signal History & Backtesting ($signalCount)",
-                            subtitle = "Review auto-detected signals, Win/Loss outcomes & validated confidence",
+                            subtitle = "Review auto-detected signals, full technical breakdowns & accuracy",
                             icon = Icons.Default.History,
                             accent = ElectricBlue,
                             testTag = "open_history_card",
                             onClick = onOpenHistory
                         )
                         GlassActionTile(
-                            title = "AI, Auto Trade & Laser Settings",
-                            subtitle = "Configure Auto Trade safety limits, laser beams, models & Emergency STOP",
+                            title = "AI, Laser & Capture Settings",
+                            subtitle = "Configure Gemini vision models, laser beams, sound alerts & screen capture",
                             icon = Icons.Default.Settings,
                             accent = CyberViolet,
                             testTag = "open_settings_card",

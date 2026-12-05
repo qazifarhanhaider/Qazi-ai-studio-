@@ -96,9 +96,8 @@ class RedesignAndAutoTradeTest {
     }
 
     @Test
-    fun `clean main signal UI hides technical clutter, displays UP or DOWN hero, and shows only TRY AGAIN and AUTO TRADE`() {
-        val upSignal = sampleSignal(SignalDirection.BUY_UP)
-        var tryAgainClicked = false
+    fun `clean main signal UI shows only UP or DOWN hero, confidence, timestamp, and VIEW ANALYSIS link`() {
+        val upSignal = sampleSignal(SignalDirection.BUY_UP).copy(scanId = 1L, confidencePercent = 78)
         var viewedDetailId: Long? = null
 
         composeRule.setContent {
@@ -109,67 +108,47 @@ class RedesignAndAutoTradeTest {
                     isPaused = false,
                     latestResult = upSignal,
                     latestDiagnosticResult = upSignal,
-                    isBackgroundMonitoring = false,
-                    monitoringMessage = null,
-                    pendingDemoTrade = null,
-                    manualConfirmPrompt = null,
                     errorMessage = null,
                     settings = UserSettings(),
-                    sessionState = AutoTradeSessionState(),
-                    onTryAgain = { tryAgainClicked = true },
-                    onCancelScan = {},
-                    onTogglePause = {},
-                    onMinimize = {},
-                    onStopService = {},
-                    onViewDetails = { viewedDetailId = it },
-                    onUpdateTradeAmount = {},
-                    onUpdateLossLimit = {},
-                    onToggleAutoTrade = {},
-                    onConfirmRealMoney = {},
-                    onUpdateMinSignalStrength = {},
-                    onStartNewAutoTradeSession = {},
-                    onEmergencyStopAutoTrade = {},
-                    onConfirmManualRealTrade = {},
-                    onDismissManualRealTrade = {}
+                    autoCollapseMillis = 0L,
+                    onViewDetails = { viewedDetailId = it }
                 )
             }
         }
 
-        // 1. Clean Hero UP, confirmed setup badge & only two primary buttons visible
+        // 1. Clean Hero UP, confidence %, timestamp & discreet VIEW ANALYSIS link
         composeRule.onNodeWithTag("clean_main_signal_panel").assertIsDisplayed()
         composeRule.onNodeWithTag("hero_signal_banner").assertIsDisplayed()
         composeRule.onNodeWithText("UP").assertIsDisplayed()
-        composeRule.onNodeWithTag("hero_entry_status_badge").assertIsDisplayed()
-        composeRule.onNodeWithText("CONFIRMED ENTRY SETUP").assertIsDisplayed()
-        composeRule.onNodeWithTag("result_try_again_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("result_auto_trade_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("signal_confidence_text").assertIsDisplayed()
+        composeRule.onNodeWithText("78%").assertIsDisplayed()
+        composeRule.onNodeWithTag("signal_timestamp_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("result_view_details_icon").assertIsDisplayed()
 
-        // 2. All technical telemetry / asset / EMA / RSI / MACD / Firebase clutter is HIDDEN from main panel
+        // 2. No TRY AGAIN, AUTO TRADE, WAIT, or technical clutter on main signal panel
+        composeRule.onNodeWithText("TRY AGAIN", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("AUTO TRADE", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("GBP/NZD", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("RSI 61.2", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithText("EMA 9 > EMA 20", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("EMA 9", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("MACD Histogram", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("Firebase", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("WHY UP?", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("40 candles", substring = true).assertDoesNotExist()
 
-        // 3. Hidden VIEW DETAILS icon still launches diagnostics
+        // 3. Discreet VIEW ANALYSIS opens hidden diagnostics
         composeRule.onNodeWithTag("result_view_details_icon").performClick()
         assertEquals(99L, viewedDetailId)
-
-        // 4. TRY AGAIN triggers clean re-scan callback
-        composeRule.onNodeWithTag("result_try_again_button").performClick()
-        assertTrue(tryAgainClicked)
     }
 
     @Test
-    fun `DOWN signal renders red hero, bias-only blocks auto trade, and unreadable data shows technical error instead of WAIT`() {
-        val downSignal = sampleSignal(SignalDirection.SELL_DOWN)
-        val biasOnlyUpSignal = sampleSignal(SignalDirection.BUY_UP, score = 56).copy(
+    fun `DOWN signal renders red hero and unconfirmed or null data shows compact error instead of WAIT`() {
+        val downSignal = sampleSignal(SignalDirection.SELL_DOWN).copy(scanId = 2L, confidencePercent = 81)
+        val unconfirmedBias = sampleSignal(SignalDirection.BUY_UP, score = 56).copy(
             direction = SignalDirection.WAIT,
-            dominantBiasDirection = SignalDirection.BUY_UP,
+            dominantBiasDirection = SignalDirection.WAIT,
             isConfirmedEntrySetup = false,
-            directionalBiasNote = "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+            shortDecisionReason = "Sideways consolidation — no entry"
         )
         var activeResult by mutableStateOf<TradingSignalResult?>(downSignal)
 
@@ -181,68 +160,38 @@ class RedesignAndAutoTradeTest {
                     isPaused = false,
                     latestResult = activeResult,
                     latestDiagnosticResult = activeResult ?: downSignal,
-                    isBackgroundMonitoring = false,
-                    monitoringMessage = null,
-                    pendingDemoTrade = null,
-                    manualConfirmPrompt = null,
                     errorMessage = null,
                     settings = UserSettings(),
-                    sessionState = AutoTradeSessionState(),
-                    onTryAgain = { activeResult = null },
-                    onCancelScan = {},
-                    onTogglePause = {},
-                    onMinimize = {},
-                    onStopService = {},
-                    onViewDetails = {},
-                    onUpdateTradeAmount = {},
-                    onUpdateLossLimit = {},
-                    onToggleAutoTrade = {},
-                    onConfirmRealMoney = {},
-                    onUpdateMinSignalStrength = {},
-                    onStartNewAutoTradeSession = {},
-                    onEmergencyStopAutoTrade = {},
-                    onConfirmManualRealTrade = {},
-                    onDismissManualRealTrade = {}
+                    autoCollapseMillis = 0L
                 )
             }
         }
 
-        // 1. Confirmed DOWN signal renders red hero + CONFIRMED ENTRY SETUP
+        // 1. Confirmed DOWN signal renders red hero + 81%
         composeRule.onNodeWithText("DOWN").assertIsDisplayed()
-        composeRule.onNodeWithText("CONFIRMED ENTRY SETUP").assertIsDisplayed()
+        composeRule.onNodeWithText("81%").assertIsDisplayed()
 
-        // 2. Readable directional bias (not confirmed entry) shows UP hero + bias badge (no WAIT / MONITORING), and AutoTradeGuard blocks it
-        activeResult = biasOnlyUpSignal
+        // 2. Unconfirmed WAIT signal never shows fake UP/DOWN or WAIT panel
+        activeResult = unconfirmedBias
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("UP").assertIsDisplayed()
-        composeRule.onNodeWithText("DIRECTIONAL BIAS ONLY • NO AUTO TRADE").assertIsDisplayed()
+        composeRule.onNodeWithTag("chart_error_indicator").assertIsDisplayed()
+        composeRule.onNodeWithText("NO VALID SIGNAL").assertIsDisplayed()
         composeRule.onNodeWithText("WAIT").assertDoesNotExist()
         composeRule.onNodeWithText("MONITORING CHART...").assertDoesNotExist()
 
-        val biasGuard = AutoTradeGuard.evaluateExecution(
-            signal = biasOnlyUpSignal,
-            settings = UserSettings(autoTradeEnabled = true, isDemoMode = true, minAutoTradeSignalStrength = 40),
-            todayLossUsd = 0.0,
-            lastOrderTimestampMillis = null,
-            lastOrderAsset = null,
-            nowMillis = biasOnlyUpSignal.timestampMillis + 1_000L
-        )
-        assertTrue(biasGuard is AutoTradeDecision.Blocked)
-
-        // 3. Unreadable / missing chart data (null) shows technical error card and never fabricates UP/DOWN or WAIT
+        // 3. Missing chart data (null) also shows compact error indicator
         activeResult = null
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chart_error_indicator").assertIsDisplayed()
-        composeRule.onNodeWithText("CHART DATA UNAVAILABLE").assertIsDisplayed()
         composeRule.onNodeWithText("WAIT").assertDoesNotExist()
-        composeRule.onNodeWithText("MONITORING CHART...").assertDoesNotExist()
     }
 
     @Test
-    fun `AUTO TRADE button opens settings dialog with $1 default stake and $1 $2 $3 loss limits`() {
-        var latestSettings by mutableStateOf(UserSettings())
-        val upSignal = sampleSignal(SignalDirection.BUY_UP)
+    fun `floating result panel triggers scanId-bound auto-collapse after 2000ms`() {
+        val upSignal = sampleSignal(SignalDirection.BUY_UP).copy(scanId = 42L, confidencePercent = 84)
+        var collapsedScanId: Long? = null
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             TradingVisionTheme {
                 FloatingAnalysisPanel(
@@ -251,51 +200,20 @@ class RedesignAndAutoTradeTest {
                     isPaused = false,
                     latestResult = upSignal,
                     latestDiagnosticResult = upSignal,
-                    isBackgroundMonitoring = false,
-                    monitoringMessage = null,
-                    pendingDemoTrade = null,
-                    manualConfirmPrompt = null,
                     errorMessage = null,
-                    settings = latestSettings,
-                    sessionState = AutoTradeSessionState(),
-                    onTryAgain = {},
-                    onCancelScan = {},
-                    onTogglePause = {},
-                    onMinimize = {},
-                    onStopService = {},
-                    onViewDetails = {},
-                    onUpdateTradeAmount = { latestSettings = latestSettings.copy(maxTradeAmountUsd = it) },
-                    onUpdateLossLimit = { latestSettings = latestSettings.copy(dailyLossLimitUsd = it) },
-                    onToggleAutoTrade = { latestSettings = latestSettings.copy(autoTradeEnabled = it) },
-                    onConfirmRealMoney = { latestSettings = latestSettings.copy(isDemoMode = !it, realMoneyConfirmed = it) },
-                    onUpdateMinSignalStrength = { latestSettings = latestSettings.copy(minAutoTradeSignalStrength = it) },
-                    onStartNewAutoTradeSession = {},
-                    onEmergencyStopAutoTrade = { latestSettings = latestSettings.copy(autoTradeEnabled = false) },
-                    onConfirmManualRealTrade = {},
-                    onDismissManualRealTrade = {}
+                    autoCollapseMillis = 2_000L,
+                    onAutoCollapse = { collapsedScanId = it }
                 )
             }
         }
 
-        // Open Auto Trade Settings Dialog
-        composeRule.onNodeWithTag("result_auto_trade_button").performClick()
-        composeRule.onNodeWithTag("auto_trade_settings_dialog").assertIsDisplayed()
-        composeRule.onNodeWithText("$1.00 (Fixed)").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("loss_limit_1").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("loss_limit_2").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("loss_limit_3").performScrollTo().assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(1_500L)
+        composeRule.waitForIdle()
+        assertEquals(null, collapsedScanId)
 
-        // Selecting $3 limit and enabling Auto Trade
-        composeRule.onNodeWithTag("loss_limit_3").performScrollTo().performClick()
-        composeRule.onNodeWithTag("auto_trade_toggle_button").performScrollTo().performClick()
-        assertEquals(3.0, latestSettings.dailyLossLimitUsd, 1e-6)
-        assertTrue(latestSettings.autoTradeEnabled)
-
-        // Closing dialog shows compact active status card with STOP AUTO TRADE
-        composeRule.onNodeWithTag("auto_trade_dialog_close").performScrollTo().performClick()
-        composeRule.onNodeWithTag("floating_auto_trade_status_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("status_stop_auto_trade_button").performScrollTo().performClick()
-        assertFalse(latestSettings.autoTradeEnabled)
+        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.waitForIdle()
+        assertEquals(42L, collapsedScanId)
     }
 
     @Test

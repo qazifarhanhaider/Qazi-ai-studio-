@@ -18,6 +18,7 @@ data class VisionChartExtraction(
     val averageCandleWidthPx: Double = 0.0,
     val averageCandleSpacingPx: Double = 0.0,
     val dataQualityTier: CandleDataQuality = CandleDataQuality.INSUFFICIENT,
+    val recognitionConfidence: Int = 0,
     val hasIndicatorPane: Boolean,
     val greenCandleCount: Int,
     val redCandleCount: Int,
@@ -139,6 +140,13 @@ object ChartVisionProcessor {
             else -> CandleDataQuality.INSUFFICIENT
         }
 
+        val recognitionConfidence = computeRecognitionConfidence(
+            candles = candles,
+            avgWidthPx = segmentation.avgWidthPx,
+            avgSpacingPx = segmentation.avgSpacingPx,
+            hasPriceScale = priceMinHint != null && priceMaxHint != null && priceMaxHint > priceMinHint
+        )
+
         val sourceChartRect = Rect(
             (plotRectWork.left / workScale).roundToInt().coerceIn(0, srcW - 1),
             (plotRectWork.top / workScale).roundToInt().coerceIn(0, srcH - 1),
@@ -154,11 +162,32 @@ object ChartVisionProcessor {
             averageCandleWidthPx = segmentation.avgWidthPx,
             averageCandleSpacingPx = segmentation.avgSpacingPx,
             dataQualityTier = qualityTier,
+            recognitionConfidence = recognitionConfidence,
             hasIndicatorPane = hasIndicatorPane,
             greenCandleCount = greenCount,
             redCandleCount = redCount,
             chartRegion = sourceChartRect
         )
+    }
+
+    private fun computeRecognitionConfidence(
+        candles: List<DetectedCandle>,
+        avgWidthPx: Double,
+        avgSpacingPx: Double,
+        hasPriceScale: Boolean
+    ): Int {
+        if (candles.isEmpty()) return 0
+        val countPts = ((candles.size.coerceAtMost(35) / 35.0) * 40.0).roundToInt()
+        val widthPts = when {
+            avgWidthPx in 3.0..28.0 -> 20
+            avgWidthPx >= 2.0 -> 12
+            else -> 4
+        }
+        val spacingPts = if (avgSpacingPx >= avgWidthPx * 0.9 && avgSpacingPx <= 60.0) 20 else 8
+        val validBodyRatioCount = candles.count { (it.high - it.low) > 0.0 && (it.bodyRatio > 0.0 || it.upperWickRatio > 0.0 || it.lowerWickRatio > 0.0) }
+        val clarityPts = ((validBodyRatioCount.toDouble() / candles.size.toDouble()) * 10.0).roundToInt()
+        val scalePts = if (hasPriceScale) 10 else 0
+        return (countPts + widthPts + spacingPts + clarityPts + scalePts).coerceIn(0, 100)
     }
 
     private fun estimateChartBackground(pixels: IntArray, width: Int, height: Int): BgColor {

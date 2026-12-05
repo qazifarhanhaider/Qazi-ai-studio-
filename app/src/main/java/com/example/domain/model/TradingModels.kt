@@ -66,13 +66,27 @@ enum class AiModelProfile(
 }
 
 @Serializable
+enum class OverlayScanState {
+    IDLE,
+    SCANNING,
+    ANALYZING,
+    SIGNAL_UP,
+    SIGNAL_DOWN,
+    COLLAPSING
+}
+
+@Serializable
 enum class CandlePattern(val displayName: String) {
     BULLISH_ENGULFING("Bullish Engulfing"),
     BEARISH_ENGULFING("Bearish Engulfing"),
+    MORNING_STAR("Morning Star"),
+    EVENING_STAR("Evening Star"),
     HAMMER("Hammer"),
     SHOOTING_STAR("Shooting Star"),
     DOJI("Doji"),
     PIN_BAR("Pin Bar"),
+    STRONG_BULLISH("Strong Bullish"),
+    STRONG_BEARISH("Strong Bearish"),
     NONE("No Classic Pattern")
 }
 
@@ -245,6 +259,7 @@ data class SignalQualityCheckItem(
 @Serializable
 data class TradingSignalResult(
     val id: Long = 0L,
+    val scanId: Long = 0L,
     val assetName: String,
     val assetNeedsVerification: Boolean = false,
     val assetDetectionSource: String = "Unavailable",
@@ -263,6 +278,8 @@ data class TradingSignalResult(
     },
     val signalStrengthLabel: String = direction.actionTitle,
     val signalScore: Int = 0,
+    val confidencePercent: Int = signalScore.coerceIn(0, 100),
+    val recognitionConfidence: Int = 0,
     val bullishScore: Int = 0,
     val bearishScore: Int = 0,
     val neutralConflictScore: Int = 0,

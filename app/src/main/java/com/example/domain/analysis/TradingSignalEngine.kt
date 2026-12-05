@@ -51,6 +51,7 @@ class TradingSignalEngine(
 
     suspend fun analyzeChartBitmap(
         rawBitmap: Bitmap,
+        scanId: Long = System.currentTimeMillis(),
         frameCapturedAtMillis: Long = System.currentTimeMillis(),
         modelProfile: AiModelProfile,
         secondaryVerificationEnabled: Boolean,
@@ -399,22 +400,25 @@ class TradingSignalEngine(
         val entryPriceNumeric = ocr.visiblePrices.lastOrNull() ?: calibratedVision.candles.lastOrNull()?.close
 
         val isConfirmedEntrySetup = safeDirection == SignalDirection.BUY_UP || safeDirection == SignalDirection.SELL_DOWN
-        val resolvedDominantBias = when {
-            safeDirection == SignalDirection.NO_TRADE -> SignalDirection.NO_TRADE
-            isConfirmedEntrySetup -> safeDirection
-            finalWeightedSynthesis.dominantBiasDirection in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) ->
-                finalWeightedSynthesis.dominantBiasDirection
-            aiConnected && aiOutput.direction in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) ->
-                aiOutput.direction
-            else -> SignalDirection.NO_TRADE
-        }
+        // NEVER fabricate UP/DOWN dominantBiasDirection when chart evidence is inconclusive or data is insufficient
+        val resolvedDominantBias = safeDirection
         val resolvedBiasNote = when {
-            resolvedDominantBias == SignalDirection.NO_TRADE -> shortDecisionText
-            isConfirmedEntrySetup -> "CONFIRMED ENTRY SETUP"
-            else -> "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+            safeDirection == SignalDirection.NO_TRADE -> shortDecisionText
+            isConfirmedEntrySetup -> "VALIDATED SIGNAL"
+            else -> shortDecisionText
+        }
+
+        val recognitionConf = calibratedVision.recognitionConfidence
+        val calibratedConfidencePct = if (isConfirmedEntrySetup) {
+            val taConf = finalWeightedSynthesis.confidencePercent.takeIf { it > 0 } ?: finalWeightedSynthesis.signalScore
+            val aiBoost = if (aiConnected && aiOutput.direction == safeDirection) 5 else 0
+            (((taConf * 0.78) + (recognitionConf * 0.22)) + aiBoost).toInt().coerceIn(50, 96)
+        } else {
+            0
         }
 
         val result = TradingSignalResult(
+            scanId = scanId,
             assetName = resolvedAsset,
             assetNeedsVerification = needsAssetVerify,
             assetDetectionSource = assetSource,
@@ -429,6 +433,8 @@ class TradingSignalEngine(
             directionalBiasNote = resolvedBiasNote,
             signalStrengthLabel = finalStrengthLabel,
             signalScore = finalWeightedSynthesis.signalScore,
+            confidencePercent = calibratedConfidencePct,
+            recognitionConfidence = recognitionConf,
             bullishScore = finalWeightedSynthesis.bullishScore,
             bearishScore = finalWeightedSynthesis.bearishScore,
             neutralConflictScore = finalWeightedSynthesis.neutralConflictScore,
@@ -636,16 +642,17 @@ class TradingSignalEngine(
         )
 
         val manualConfirmed = safeDirection == SignalDirection.BUY_UP || safeDirection == SignalDirection.SELL_DOWN
-        val manualBias = when {
-            safeDirection == SignalDirection.NO_TRADE -> SignalDirection.NO_TRADE
-            manualConfirmed -> safeDirection
-            synth.dominantBiasDirection in setOf(SignalDirection.BUY_UP, SignalDirection.SELL_DOWN) -> synth.dominantBiasDirection
-            else -> SignalDirection.NO_TRADE
-        }
+        val manualBias = safeDirection
         val manualBiasNote = when {
-            manualBias == SignalDirection.NO_TRADE -> synth.shortDecisionReason
-            manualConfirmed -> "CONFIRMED ENTRY SETUP"
-            else -> "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+            safeDirection == SignalDirection.NO_TRADE -> synth.shortDecisionReason
+            manualConfirmed -> "VALIDATED SIGNAL"
+            else -> synth.shortDecisionReason
+        }
+        val updatedConfidence = if (manualConfirmed) {
+            val taConf = synth.confidencePercent.takeIf { it > 0 } ?: synth.signalScore
+            (((taConf * 0.78) + (previous.recognitionConfidence.coerceAtLeast(50) * 0.22))).toInt().coerceIn(50, 96)
+        } else {
+            0
         }
 
         val updatedResult = previous.copy(
@@ -663,6 +670,7 @@ class TradingSignalEngine(
             directionalBiasNote = manualBiasNote,
             signalStrengthLabel = strengthLabel,
             signalScore = synth.signalScore,
+            confidencePercent = updatedConfidence,
             bullishScore = synth.bullishScore,
             bearishScore = synth.bearishScore,
             neutralConflictScore = synth.neutralConflictScore,

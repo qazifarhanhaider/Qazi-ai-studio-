@@ -137,7 +137,29 @@ object TechnicalAnalysisEngine {
         if (candles.isEmpty()) return CandlePattern.NONE
         val latest = candles.last()
         val prev = candles.getOrNull(candles.size - 2)
+        val prev2 = candles.getOrNull(candles.size - 3)
 
+        val recentRanges = candles.takeLast(min(14, candles.size)).map { (it.high - it.low).coerceAtLeast(1e-6) }.sorted()
+        val medianRange = if (recentRanges.isNotEmpty()) recentRanges[recentRanges.size / 2] else (latest.high - latest.low).coerceAtLeast(1e-6)
+        val latestRange = (latest.high - latest.low).coerceAtLeast(1e-6)
+
+        // 3-candle reversal patterns: Morning Star & Evening Star
+        if (prev2 != null && prev != null) {
+            val prev2Mid = (prev2.open + prev2.close) / 2.0
+            val starSmallBody = prev.bodyRatio <= 0.36
+            if (!prev2.isBullish && prev2.bodyRatio >= 0.38 && starSmallBody &&
+                latest.isBullish && latest.bodyRatio >= 0.38 && latest.close >= prev2Mid
+            ) {
+                return CandlePattern.MORNING_STAR
+            }
+            if (prev2.isBullish && prev2.bodyRatio >= 0.38 && starSmallBody &&
+                !latest.isBullish && latest.bodyRatio >= 0.38 && latest.close <= prev2Mid
+            ) {
+                return CandlePattern.EVENING_STAR
+            }
+        }
+
+        // 2-candle Engulfing patterns
         if (prev != null) {
             val prevBodyLow = min(prev.open, prev.close)
             val prevBodyHigh = max(prev.open, prev.close)
@@ -151,6 +173,7 @@ object TechnicalAnalysisEngine {
             }
         }
 
+        // Single-candle patterns
         if (latest.bodyRatio <= 0.12) {
             return CandlePattern.DOJI
         }
@@ -162,6 +185,12 @@ object TechnicalAnalysisEngine {
         }
         if (latest.lowerWickRatio >= 0.60 || latest.upperWickRatio >= 0.60) {
             return CandlePattern.PIN_BAR
+        }
+        if (latest.isBullish && latest.bodyRatio >= 0.65 && latestRange >= medianRange * 1.10 && latest.upperWickRatio <= 0.22) {
+            return CandlePattern.STRONG_BULLISH
+        }
+        if (!latest.isBullish && latest.bodyRatio >= 0.65 && latestRange >= medianRange * 1.10 && latest.lowerWickRatio <= 0.22) {
+            return CandlePattern.STRONG_BEARISH
         }
         return CandlePattern.NONE
     }
@@ -598,9 +627,9 @@ object TechnicalAnalysisEngine {
         val closeUnderSup = distSupAtr != null && distSupAtr <= 0.48
 
         val isBlockingUpside = closeOverheadRes && !breakoutConfirmedUp && !bullishRetest &&
-            (recentResRejection || latest.upperWickRatio >= 0.36 || (!latest.isBullish && distResAtr!! < 0.25))
+            (recentResRejection || latest.upperWickRatio >= 0.36 || distResAtr!! <= 0.20 || (!latest.isBullish && distResAtr < 0.30))
         val isBlockingDownside = closeUnderSup && !breakoutConfirmedDown && !bearishRetest &&
-            (recentSupRejection || latest.lowerWickRatio >= 0.36 || (latest.isBullish && distSupAtr!! < 0.25))
+            (recentSupRejection || latest.lowerWickRatio >= 0.36 || distSupAtr!! <= 0.20 || (latest.isBullish && distSupAtr < 0.30))
 
         val riskLevel = when {
             bullishRetest || breakoutConfirmedUp || bearishRetest || breakoutConfirmedDown ->
@@ -722,7 +751,8 @@ object TechnicalAnalysisEngine {
         val priceActionNote: String,
         val higherTimeframeConfirmation: String,
         val rationale: String,
-        val strengthCategory: String = "0–29 (No Signal)"
+        val strengthCategory: String = "0–29 (No Signal)",
+        val confidencePercent: Int = 0
     )
 
     private fun computeRecentMacdHistogramSlope(closes: List<Double>): Double? {
@@ -1053,6 +1083,16 @@ object TechnicalAnalysisEngine {
                 candleDetail = "Bullish Engulfing"
                 bullReasons.add("Bullish Engulfing")
             }
+            CandlePattern.MORNING_STAR -> {
+                candleBull = 15
+                candleDetail = "Morning Star reversal"
+                bullReasons.add("Morning Star reversal")
+            }
+            CandlePattern.STRONG_BULLISH -> {
+                candleBull = 14
+                candleDetail = "Strong Bullish candle"
+                bullReasons.add("Strong Bullish momentum bar")
+            }
             CandlePattern.HAMMER -> {
                 candleBull = 13
                 candleDetail = "Hammer reversal"
@@ -1062,6 +1102,16 @@ object TechnicalAnalysisEngine {
                 candleBear = 15
                 candleDetail = "Bearish Engulfing"
                 bearReasons.add("Bearish Engulfing")
+            }
+            CandlePattern.EVENING_STAR -> {
+                candleBear = 15
+                candleDetail = "Evening Star reversal"
+                bearReasons.add("Evening Star reversal")
+            }
+            CandlePattern.STRONG_BEARISH -> {
+                candleBear = 14
+                candleDetail = "Strong Bearish candle"
+                bearReasons.add("Strong Bearish momentum bar")
             }
             CandlePattern.SHOOTING_STAR -> {
                 candleBear = 13
@@ -1343,13 +1393,32 @@ object TechnicalAnalysisEngine {
         val bullOk = strongBullOk || strongerBullOk || confirmedBullOk || moderateBullOk
         val bearOk = strongBearOk || strongerBearOk || confirmedBearOk || moderateBearOk
 
+        // Check whether latest candle or reversal pattern contradicts the directional trend
+        val latestContradictsBull = detectedPattern in setOf(
+            CandlePattern.BEARISH_ENGULFING,
+            CandlePattern.EVENING_STAR,
+            CandlePattern.SHOOTING_STAR,
+            CandlePattern.STRONG_BEARISH
+        ) || (!latest.isBullish && latest.bodyRatio >= 0.55 && e9 != null && latest.close < e9)
+
+        val latestContradictsBear = detectedPattern in setOf(
+            CandlePattern.BULLISH_ENGULFING,
+            CandlePattern.MORNING_STAR,
+            CandlePattern.HAMMER,
+            CandlePattern.STRONG_BULLISH
+        ) || (latest.isBullish && latest.bodyRatio >= 0.55 && e9 != null && latest.close > e9)
+
+        val consolidatingWithoutBreakout = volAnalysis.isConsolidating &&
+            !srAnalysis.breakoutStatus.startsWith("Bullish") &&
+            !srAnalysis.breakoutStatus.startsWith("Bearish")
+
         val strengthBand = when {
             dominantScore >= 70 -> "70–100 (High Confluence)"
             dominantScore in 60..69 -> "60–69 (Strong Setup)"
             dominantScore in 50..59 -> "50–59 (Confirmed Setup)"
-            dominantScore in 40..49 -> "40–49 (Manual Only — No Auto Trade)"
-            dominantScore in 30..39 -> "30–39 (Weak — Background Monitor)"
-            else -> "0–29 (No Signal — Monitor)"
+            dominantScore in 40..49 -> "40–49 (Moderate Setup)"
+            dominantScore in 30..39 -> "30–39 (Weak — Inconclusive)"
+            else -> "0–29 (No Signal — Inconclusive)"
         }
 
         val missingCriticalMetadata = !assetVerified && !timeframeVerified
@@ -1407,7 +1476,7 @@ object TechnicalAnalysisEngine {
             ),
             SignalQualityCheckItem(
                 name = "Market Volatility",
-                passed = !volAnalysis.isTooWeakToTrade && !(extremeVolatility && scoreMargin < 35),
+                passed = !volAnalysis.isTooWeakToTrade && !consolidatingWithoutBreakout && !(extremeVolatility && scoreMargin < 35),
                 status = volAnalysis.label,
                 critical = false
             )
@@ -1439,12 +1508,17 @@ object TechnicalAnalysisEngine {
                     if (!assetVerified) "Asset" else null,
                     if (!timeframeVerified) "Chart Timeframe" else null
                 ).joinToString(" & ")
-                holdReason = "Held at WAIT: Directional bias is ${if (bullFavoringMove) "Bullish" else "Bearish"} ($dominantScore/100), but $missingFields could not be read—verify chart selector manually."
+                holdReason = "Held at WAIT: $missingFields could not be read—verify chart selector."
             }
             volAnalysis.isTooWeakToTrade -> {
                 direction = SignalDirection.WAIT
                 strengthLabel = "WAIT"
-                holdReason = "Held at WAIT: Movement is too weak / tight consolidation (${volAnalysis.label}) to offer an edge."
+                holdReason = "Held at WAIT: Movement is too weak / tight consolidation (${volAnalysis.label})."
+            }
+            consolidatingWithoutBreakout -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+                holdReason = "Held at WAIT: Sideways consolidation range without confirmed breakout."
             }
             extremeVolatility && scoreMargin < 35 -> {
                 direction = SignalDirection.WAIT
@@ -1455,6 +1529,16 @@ object TechnicalAnalysisEngine {
                 direction = SignalDirection.WAIT
                 strengthLabel = "WAIT"
                 holdReason = "Held at WAIT: Doji indecision candle printed with narrow score margin ($scoreMargin)."
+            }
+            bullFavoringMove && latestContradictsBull -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+                holdReason = "Held at WAIT: Latest candle (${detectedPattern.displayName}) contradicts prior bullish trend."
+            }
+            !bullFavoringMove && latestContradictsBear -> {
+                direction = SignalDirection.WAIT
+                strengthLabel = "WAIT"
+                holdReason = "Held at WAIT: Latest candle (${detectedPattern.displayName}) contradicts prior bearish trend."
             }
             bullFavoringMove && srAnalysis.isBlockingUpside -> {
                 direction = SignalDirection.WAIT
@@ -1494,7 +1578,7 @@ object TechnicalAnalysisEngine {
             else -> {
                 direction = SignalDirection.WAIT
                 strengthLabel = "WAIT"
-                holdReason = "Monitoring in background ($strengthBand): Net score $dominantScore/100 (Bull $normBull vs Bear $normBear, -$missingPenalty penalty) awaiting clean threshold & confirmation."
+                holdReason = "Inconclusive setup ($strengthBand): Net score $dominantScore/100 (Bull $normBull vs Bear $normBear, -$missingPenalty penalty)."
             }
         }
 
@@ -1584,20 +1668,21 @@ object TechnicalAnalysisEngine {
         }
 
         val isConfirmedEntrySetup = (direction == SignalDirection.BUY_UP || direction == SignalDirection.SELL_DOWN)
-        val dominantBiasDirection = when {
-            isConfirmedEntrySetup -> direction
-            missingCriticalMetadata -> SignalDirection.NO_TRADE
-            effectiveBull > effectiveBear -> SignalDirection.BUY_UP
-            effectiveBear > effectiveBull -> SignalDirection.SELL_DOWN
-            normBull > normBear -> SignalDirection.BUY_UP
-            normBear > normBull -> SignalDirection.SELL_DOWN
-            latest.close >= candles.first().open -> SignalDirection.BUY_UP
-            else -> SignalDirection.SELL_DOWN
-        }
+        // NEVER fabricate UP or DOWN when chart analysis is inconclusive or data is insufficient
+        val dominantBiasDirection = direction
         val directionalBiasNote = when {
-            dominantBiasDirection == SignalDirection.NO_TRADE -> "Chart data unreadable"
-            isConfirmedEntrySetup -> "CONFIRMED ENTRY SETUP"
-            else -> "DIRECTIONAL BIAS ONLY • NO AUTO TRADE"
+            direction == SignalDirection.NO_TRADE -> "Chart data unreadable"
+            isConfirmedEntrySetup -> "VALIDATED SIGNAL"
+            else -> "Inconclusive setup"
+        }
+
+        val activeConfirmCount = if (direction == SignalDirection.BUY_UP) independentBullConfirmations else independentBearConfirmations
+        val confidencePct = if (isConfirmedEntrySetup) {
+            ((dominantScore * 0.62) + (scoreMargin.coerceAtMost(45) * 0.55) + (activeConfirmCount * 3.0))
+                .toInt()
+                .coerceIn(50, 96)
+        } else {
+            0
         }
 
         return LocalSignalSynthesis(
@@ -1630,7 +1715,8 @@ object TechnicalAnalysisEngine {
             priceActionNote = priceAction.status,
             higherTimeframeConfirmation = higherTfText,
             rationale = rationale,
-            strengthCategory = strengthBand
+            strengthCategory = strengthBand,
+            confidencePercent = confidencePct
         )
     }
 }

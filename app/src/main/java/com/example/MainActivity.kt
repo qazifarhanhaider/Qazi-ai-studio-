@@ -43,13 +43,8 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
 
                 val settings by viewModel.userSettings.collectAsStateWithLifecycle()
-                val sessionState by viewModel.autoTradeSession.collectAsStateWithLifecycle()
-                val pendingDemoTrade by viewModel.inAppPendingDemoTrade.collectAsStateWithLifecycle()
-                val manualConfirmPrompt by viewModel.inAppManualConfirm.collectAsStateWithLifecycle()
-                val inAppStatusNote by viewModel.inAppStatusNote.collectAsStateWithLifecycle()
                 val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
                 val history by viewModel.signalHistory.collectAsStateWithLifecycle()
-                val executionLogs by viewModel.executionLogs.collectAsStateWithLifecycle()
                 val permissions by viewModel.permissionStatus.collectAsStateWithLifecycle()
                 val demoScanState by viewModel.demoScanState.collectAsStateWithLifecycle()
                 val selectedDetailSignalId by viewModel.selectedDetailSignalId.collectAsStateWithLifecycle()
@@ -110,23 +105,9 @@ class MainActivity : ComponentActivity() {
                     composable<DemoChartLabRoute> {
                         DemoChartLabScreen(
                             settings = settings,
-                            sessionState = sessionState,
-                            pendingDemoTrade = pendingDemoTrade,
-                            manualConfirmPrompt = manualConfirmPrompt,
-                            statusNote = inAppStatusNote,
                             scanState = demoScanState,
                             onRunScan = { bmp -> viewModel.analyzeChartBitmapInApp(bmp) },
                             onResetScan = { viewModel.resetDemoScanState() },
-                            onUpdateTradeAmount = { viewModel.setMaxTradeAmount(it) },
-                            onUpdateLossLimit = { viewModel.setDailyLossLimit(it) },
-                            onToggleAutoTrade = { viewModel.setAutoTradeEnabled(it) },
-                            onConfirmRealMoney = { viewModel.setRealMoneyConfirmed(it) },
-                            onUpdateMinSignalStrength = { viewModel.setMinAutoTradeSignalStrength(it) },
-                            onStartNewAutoTradeSession = { viewModel.startNewAutoTradeSession() },
-                            onStopAutoTrade = { viewModel.stopAutoTradeSessionOnly() },
-                            onSettleDemoTrade = { viewModel.settleInAppDemoTrade(it) },
-                            onConfirmManualRealTrade = { viewModel.confirmInAppManualRealTrade(it) },
-                            onDismissManualRealTrade = { viewModel.dismissInAppManualRealTrade() },
                             onOpenSignalDetail = { id -> navController.navigate(SignalDetailRoute(id)) },
                             onBack = { navController.popBackStack() }
                         )
@@ -155,23 +136,14 @@ class MainActivity : ComponentActivity() {
                     composable<SettingsRoute> {
                         SettingsScreen(
                             settings = settings,
-                            sessionState = sessionState,
                             isServiceRunning = isServiceRunning,
-                            executionLogs = executionLogs,
                             onSelectModel = { viewModel.selectAiModel(it) },
                             onToggleSecondaryVerification = { viewModel.setSecondaryVerification(it) },
-                            onToggleAutoFinalVerify = { viewModel.setAutoFinalVerify(it) },
-                            onConfirmRealMoney = { viewModel.setRealMoneyConfirmed(it) },
                             onToggleSignalNotifications = { viewModel.setSignalNotifications(it) },
                             onToggleSignalSound = { viewModel.setSignalSoundEnabled(it) },
                             onToggleScanningAnimation = { viewModel.setScanningAnimationEnabled(it) },
                             onSelectLaserIntensity = { viewModel.setLaserIntensity(it) },
                             onToggleLaserParticles = { viewModel.setLaserParticles(it) },
-                            onSetAutoTradeEnabled = { viewModel.setAutoTradeEnabled(it) },
-                            onSetMaxTradeAmount = { viewModel.setMaxTradeAmount(it) },
-                            onSetDailyLossLimit = { viewModel.setDailyLossLimit(it) },
-                            onSetMinAutoTradeSignalStrength = { viewModel.setMinAutoTradeSignalStrength(it) },
-                            onStartNewAutoTradeSession = { viewModel.startNewAutoTradeSession() },
                             onStartCaptureFlow = {
                                 viewModel.refreshPermissions(this@MainActivity)
                                 navController.navigate(PermissionSetupRoute)
